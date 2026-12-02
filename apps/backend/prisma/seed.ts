@@ -17,6 +17,26 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  { code: 'material_batches.read', resource: 'material_batches', action: 'read', description: 'View company material batches' },
+  { code: 'material_batches.create', resource: 'material_batches', action: 'create', description: 'Register a company material batch' },
+  { code: 'material_batches.update', resource: 'material_batches', action: 'update', description: 'Update authorized batch metadata' },
+  { code: 'companies.read', resource: 'companies', action: 'read', description: 'View authorized companies' },
+  { code: 'companies.update', resource: 'companies', action: 'update', description: 'Edit an authorized company' },
+  { code: 'companies.status.manage', resource: 'companies', action: 'status.manage', description: 'Suspend an authorized company' },
+  { code: 'projects.read', resource: 'projects', action: 'read', description: 'View authorized projects' },
+  { code: 'projects.create', resource: 'projects', action: 'create', description: 'Create projects within a company' },
+  { code: 'projects.update', resource: 'projects', action: 'update', description: 'Edit project information' },
+  { code: 'projects.transition', resource: 'projects', action: 'transition', description: 'Change project lifecycle status' },
+  { code: 'projects.archive', resource: 'projects', action: 'archive', description: 'Archive closed projects' },
+  { code: 'projects.activity.read', resource: 'projects', action: 'activity.read', description: 'View project audit history' },
+  { code: 'projects.closure.read', resource: 'projects', action: 'closure.read', description: 'Inspect project closure obligations' },
+  { code: 'projects.sites.read', resource: 'projects', action: 'sites.read', description: 'View authorized sites' },
+  { code: 'projects.sites.manage', resource: 'projects', action: 'sites.manage', description: 'Manage authorized sites' },
+  { code: 'projects.warehouses.read', resource: 'projects', action: 'warehouses.read', description: 'View authorized warehouses' },
+  { code: 'projects.warehouses.manage', resource: 'projects', action: 'warehouses.manage', description: 'Manage authorized warehouses' },
+  { code: 'projects.team.read', resource: 'projects', action: 'team.read', description: 'View scoped project assignments' },
+  { code: 'projects.team.manage', resource: 'projects', action: 'team.manage', description: 'Manage permitted team assignments' },
+  { code: 'material_requests.cancel', resource: 'material_requests', action: 'cancel', description: 'Cancel an open request after settlement' },
   // Material Requests permissions
   {
     code: 'material_requests.read',

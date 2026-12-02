@@ -1,3 +1,6 @@
+import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
+import { assertProjectOperation, assertProjectOperations, assertLocationAcceptsActivity, ownerProjectId, databaseCode } from '../projects/project-policy.js';
+import { AuthorizationService } from '../auth/authorization.service.js';
 import {
   BadRequestException,
   ConflictException,
@@ -13,7 +16,7 @@ type ConfirmMatchDto = {
 
 @Injectable()
 export class MatchConfirmationService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly auth: AuthorizationService) {}
 
   private validateId(value: unknown, name: string): string {
     if (
@@ -101,6 +104,11 @@ export class MatchConfirmationService {
               throw new BadRequestException('Request project or site is invalid or inactive');
             }
 
+            await this.auth.assertPermission(confirmedById, 'material_matching.confirm', {
+              companyId: project.companyId, projectId: project.id, siteId: site.id,
+            }, tx);
+            assertProjectOperation(project, 'initiate');
+
             const coveredQuantity = covered.reduce(
               (sum, row) => sum.plus(row.quantity),
               new Prisma.Decimal(0),
@@ -138,12 +146,13 @@ export class MatchConfirmationService {
               const stock = await tx.inventoryStock.findUnique({
                 where: { id: candidate.inventoryStockId },
                 include: {
-                  batch: { include: { material: true } },
-                  location: { include: { site: true, warehouse: true } },
+                  batch: { include: { material: true, supplier: { select: { companyId: true, status: true } } } },
+                  location: { include: locationScopeRelations },
                 },
               });
               if (!stock) throw new ConflictException('A proposed stock no longer exists');
               if (
+                (stock.batch.supplier && (stock.batch.supplier.companyId !== project.companyId || stock.batch.supplier.status !== 'ACTIVE')) ||
                 stock.batch.materialId !== item.materialId ||
                 !stock.batch.material.isActive ||
                 !stock.location.isActive ||
@@ -154,10 +163,16 @@ export class MatchConfirmationService {
               ) {
                 throw new ConflictException('A proposed stock is no longer eligible');
               }
+              await this.auth.assertPermission(
+                confirmedById, 'reservation.create', inventoryLocationScope(stock.location), tx,
+              );
+              assertLocationAcceptsActivity(stock.location);
+              const sourceProject = ownerProjectId(stock.location);
+              if (sourceProject && sourceProject !== project.id) await assertProjectOperations(tx, [sourceProject], 'initiate');
               selectedBatchIds.add(stock.batchId);
 
               const allocations = await tx.projectAllocation.findMany({
-                where: { inventoryStockId: stock.id },
+                where: { inventoryStockId: stock.id, quantity: { gt: 0 } },
                 orderBy: { id: 'asc' },
                 include: {
                   reservations: { where: { status: 'ACTIVE' } },
@@ -267,11 +282,11 @@ export class MatchConfirmationService {
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
       } catch (error: unknown) {
+        if (databaseCode(error, 'P2034')) {
+          if (attempt < 2) continue;
+          throw new ConflictException('Concurrent stock change; please retry');
+        }
         if (error && typeof error === 'object' && 'code' in error) {
-          if (error.code === 'P2034') {
-            if (attempt < 2) continue;
-            throw new ConflictException('Concurrent stock change; please retry');
-          }
           if (error.code === 'P2002') {
             throw new ConflictException('Matching result is already confirmed');
           }

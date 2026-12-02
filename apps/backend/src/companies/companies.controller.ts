@@ -1,50 +1,53 @@
-
 import {
-  Controller,
-  Get,
-  Post,
-  Patch,
-  Delete,
-  Param,
   Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  Param,
   ParseUUIDPipe,
+  Patch,
+  Post,
+  Req,
 } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import { CompaniesService } from './companies.service.js';
 
 @Controller('companies')
 export class CompaniesController {
-  constructor(
-    private readonly companiesService: CompaniesService,
-  ) {}
+  constructor(private readonly companies: CompaniesService) {}
 
   @Post()
-  create(@Body() body: { name?: string }) {
-    return this.companiesService.create(body);
+  create(): never {
+    throw new ForbiddenException(
+      'New companies require administrative provisioning',
+    );
   }
 
   @Get()
-  findAll() {
-    return this.companiesService.findAll();
+  list(@Req() request: AuthenticatedRequest) {
+    return this.companies.findAll(request.user.id);
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.companiesService.findOne(id);
+  detail(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.companies.findOne(request.user.id, id);
   }
 
   @Patch(':id')
   update(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: {
-      name?: string;
-      status?: 'ACTIVE' | 'SUSPENDED';
-    },
+    @Body() body: unknown,
   ) {
-    return this.companiesService.update(id, body);
+    return this.companies.update(request.user.id, id, body);
   }
 
   @Delete(':id')
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.companiesService.remove(id);
+  remove(): never {
+    throw new ForbiddenException('Company records are retained');
   }
 }

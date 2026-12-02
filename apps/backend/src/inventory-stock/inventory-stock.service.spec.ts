@@ -23,9 +23,7 @@ describe('InventoryStockService - Authorization', () => {
   const batchId = 'batch-1';
 
   const prisma = {
-    companyMember: {
-      findMany: vi.fn(),
-    },
+    $transaction: vi.fn(),
     inventoryLocation: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
@@ -42,6 +40,7 @@ describe('InventoryStockService - Authorization', () => {
 
   const authorization = {
     assertPermission: vi.fn(),
+    grants: vi.fn(),
   };
 
   const makeLocation = (
@@ -64,33 +63,9 @@ describe('InventoryStockService - Authorization', () => {
     warehouse: null,
   });
 
-  const makeMembership = () => ({
-    companyId,
-    roleAssignments: [
-      {
-        isActive: true,
-        expiresAt: null,
-        scopeType: 'PROJECT',
-        projectId: allowedProjectId,
-        siteId: null,
-        role: {
-          isActive: true,
-          companyId,
-          rolePermissions: [
-            {
-              permission: {
-                code: 'inventory_stock.read',
-                isActive: true,
-              },
-            },
-          ],
-        },
-      },
-    ],
-  });
-
   beforeEach(async () => {
     vi.resetAllMocks();
+    prisma.$transaction.mockImplementation(async (work: (db: typeof prisma) => unknown) => work(prisma));
 
     const module: TestingModule =
       await Test.createTestingModule({
@@ -145,13 +120,10 @@ describe('InventoryStockService - Authorization', () => {
       },
     );
 
-    prisma.companyMember.findMany.mockResolvedValue([
-      makeMembership(),
-    ]);
+    authorization.grants.mockResolvedValue([{ companyId, projectId: allowedProjectId }]);
 
     prisma.inventoryLocation.findMany.mockResolvedValue([
       makeLocation(allowedLocationId, allowedProjectId),
-      makeLocation(deniedLocationId, deniedProjectId),
     ]);
 
     prisma.inventoryStock.findMany.mockResolvedValue([]);
@@ -271,7 +243,7 @@ describe('InventoryStockService - Authorization', () => {
   });
 
   it('returns no stock when user has no active membership', async () => {
-    prisma.companyMember.findMany.mockResolvedValue([]);
+    authorization.grants.mockResolvedValue([]);
 
     const result = await service.findAll(userId);
 

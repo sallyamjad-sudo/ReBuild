@@ -1,172 +1,258 @@
-
 import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  coordinateFields,
+  locationCoordinates,
+} from '../projects/location-coordinates.js';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-
-type WarehouseType = 'CENTRAL' | 'PROJECT';
-
-type CreateWarehouseDto = {
-  companyId?: string;
-  projectId?: string;
-  name?: string;
-  warehouseType?: WarehouseType;
-  address?: string;
-};
-
-type UpdateWarehouseDto = {
-  name?: string;
-  address?: string;
-  isActive?: boolean;
-};
+import { AuthorizationService } from '../auth/authorization.service.js';
+import { AuthorizationScopeService } from '../auth/scopes/authorization-scope.service.js';
+import { ProjectClosureService } from '../projects/project-closure.service.js';
+import {
+  assertProjectOperation,
+  serializable,
+} from '../projects/project-policy.js';
+import { auditProject } from '../projects/project-audit.js';
+import {
+  choice,
+  fields,
+  optionalText,
+  pagination,
+  requiredText,
+  uuid,
+} from '../projects/project-input.js';
+import { permissions as p } from '../projects/project-permissions.js';
 
 @Injectable()
 export class WarehousesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly db: PrismaService,
+    private readonly auth: AuthorizationService,
+    private readonly scopes: AuthorizationScopeService,
+    private readonly closure: ProjectClosureService,
+  ) {}
 
-  async create(data: CreateWarehouseDto) {
-    if (!data || typeof data.companyId !== 'string') {
-      throw new BadRequestException('companyId is required');
-    }
-
-    if (
-      typeof data.name !== 'string' ||
-      !data.name.trim() ||
-      data.name.trim().length > 200
-    ) {
-      throw new BadRequestException('Invalid warehouse name');
-    }
-
-    if (!['CENTRAL', 'PROJECT'].includes(data.warehouseType ?? '')) {
-      throw new BadRequestException('Invalid warehouse type');
-    }
-
-    if (data.address !== undefined && typeof data.address !== 'string') {
-      throw new BadRequestException('Invalid address');
-    }
-
-    const company = await this.prisma.company.findUnique({
-      where: { id: data.companyId },
-    });
-
-    if (!company) {
-      throw new NotFoundException('Company not found');
-    }
-
-    if (data.warehouseType === 'PROJECT' && !data.projectId) {
-      throw new BadRequestException('projectId is required for PROJECT warehouse');
-    }
-
-    if (data.warehouseType === 'CENTRAL' && data.projectId) {
-      throw new BadRequestException('CENTRAL warehouse cannot have projectId');
-    }
-
-    if (data.projectId) {
-      const project = await this.prisma.project.findUnique({
-        where: { id: data.projectId },
-      });
-
-      if (!project) {
-        throw new NotFoundException('Project not found');
-      }
-
-      if (project.companyId !== data.companyId) {
-        throw new BadRequestException('Project belongs to a different company');
-      }
-    }
-
-    return this.prisma.warehouse.create({
-      data: {
-        companyId: data.companyId,
-        projectId: data.projectId,
-        name: data.name.trim(),
-        warehouseType: data.warehouseType!,
-        address: data.address,
-        isActive: true,
-      },
-    });
-  }
-
-  async findAll(companyId?: string) {
-    return this.prisma.warehouse.findMany({
-      where: companyId ? { companyId } : undefined,
-      orderBy: { createdAt: 'desc' },
+  async findAll(actor: string, input: unknown) {
+    const query = fields(input, [
+      'companyId',
+      'projectId',
+      'type',
+      'page',
+      'pageSize',
+    ]);
+    const companyId =
+      query.companyId === undefined
+        ? undefined
+        : uuid(query.companyId, 'companyId');
+    const projectId =
+      query.projectId === undefined
+        ? undefined
+        : uuid(query.projectId, 'projectId');
+    const warehouseType =
+      query.type === undefined
+        ? undefined
+        : choice(query.type, 'type', ['CENTRAL', 'PROJECT']);
+    const { page, pageSize, skip } = pagination(query);
+    return serializable(this.db, async (tx) => {
+      const grants = (
+        await this.auth.grants(actor, [p.warehousesRead], tx, companyId)
+      ).filter((grant) => !grant.siteId);
+      if (!grants.length) return { items: [], total: 0, page, pageSize };
+      const where: Prisma.WarehouseWhereInput = {
+        companyId,
+        projectId,
+        warehouseType,
+        OR: grants.flatMap((grant) => [
+          {
+            companyId: grant.companyId,
+            warehouseType: 'PROJECT' as const,
+            project: { id: grant.projectId, companyId: grant.companyId },
+          },
+          ...(!grant.projectId
+            ? [
+                {
+                  companyId: grant.companyId,
+                  warehouseType: 'CENTRAL' as const,
+                  projectId: null,
+                },
+              ]
+            : []),
+        ]),
+      };
+      const [items, total] = await Promise.all([
+        tx.warehouse.findMany({
+          where,
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          skip,
+          take: pageSize,
+        }),
+        tx.warehouse.count({ where }),
+      ]);
+      return { items, total, page, pageSize };
     });
   }
 
-  async findOne(id: string) {
-    const warehouse = await this.prisma.warehouse.findUnique({
-      where: { id },
-    });
-
-    if (!warehouse) {
-      throw new NotFoundException('Warehouse not found');
-    }
-
-    return warehouse;
-  }
-
-  async update(id: string, data: UpdateWarehouseDto) {
-    await this.findOne(id);
-
-    if (!data || Object.keys(data).length === 0) {
-      throw new BadRequestException('No fields provided');
-    }
-
-    if (data.name !== undefined &&
-        (typeof data.name !== 'string' ||
-         !data.name.trim() ||
-         data.name.trim().length > 200)) {
-      throw new BadRequestException('Invalid warehouse name');
-    }
-
-    if (data.address !== undefined && typeof data.address !== 'string') {
-      throw new BadRequestException('Invalid address');
-    }
-
-    if (data.isActive !== undefined && typeof data.isActive !== 'boolean') {
-      throw new BadRequestException('isActive must be boolean');
-    }
-
-    const updateData = {
-      name: data.name?.trim(),
-      address: data.address,
-      isActive: data.isActive,
-    };
-
-    if (Object.values(updateData).every((value) => value === undefined)) {
-      throw new BadRequestException('No valid fields provided');
-    }
-
-    return this.prisma.warehouse.update({
-      where: { id },
-      data: updateData,
-    });
-  }
-
-  async remove(id: string) {
-    await this.findOne(id);
-
-    try {
-      return await this.prisma.warehouse.delete({
-        where: { id },
-      });
-    } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        error.code === 'P2003'
-      ) {
-        throw new ConflictException(
-          'Cannot delete warehouse with related records',
+  async findOne(actor: string, id: string) {
+    return serializable(this.db, async (tx) => {
+      const { project, ...warehouse } = await this.scopes.resolveWarehouse(
+        id,
+        tx,
+      );
+      await this.auth.assertPermission(
+        actor,
+        p.warehousesRead,
+        {
+          companyId: warehouse.companyId,
+          projectId: warehouse.projectId ?? undefined,
+        },
+        tx,
+      );
+      const where = {
+        companyId: warehouse.companyId,
+        warehouseId: id,
+        siteId: null,
+      };
+      const [inventoryLocation, checks] = await Promise.all([
+        tx.inventoryLocation.findFirst({
+          where,
+          select: { id: true, isActive: true },
+        }),
+        this.closure.locationChecks(tx, where),
+      ]);
+      const grants = await this.auth.grants(
+        actor,
+        [p.warehousesManage],
+        tx,
+        warehouse.companyId,
+      );
+      const canManage =
+        (!project ||
+          ['PLANNING', 'ACTIVE', 'ON_HOLD'].includes(project.status)) &&
+        grants.some((grant) =>
+          this.auth.applies(grant, {
+            companyId: warehouse.companyId,
+            projectId: warehouse.projectId ?? undefined,
+          }),
         );
-      }
+      return { ...warehouse, inventoryLocation, checks, canManage };
+    });
+  }
 
-      throw error;
-    }
+  async create(actorUserId: string, input: unknown) {
+    const body = fields(
+      input,
+      [
+        'companyId',
+        'projectId',
+        'warehouseType',
+        'name',
+        'address',
+        ...coordinateFields,
+      ],
+      true,
+    );
+    const companyId = uuid(body.companyId, 'companyId');
+    const warehouseType = choice(body.warehouseType, 'warehouseType', [
+      'CENTRAL',
+      'PROJECT',
+    ]);
+    const projectId =
+      body.projectId === null || body.projectId === undefined
+        ? null
+        : uuid(body.projectId, 'projectId');
+    if ((warehouseType === 'PROJECT') !== !!projectId)
+      throw new BadRequestException(
+        'Only project warehouses must specify a project',
+      );
+    const name = requiredText(body.name, 'name', 200);
+    const address = optionalText(body.address, 'address', 2000);
+    const coordinates = locationCoordinates(body);
+    return serializable(this.db, async (tx) => {
+      const project = projectId
+        ? await this.scopes.resolveProject(projectId, tx)
+        : null;
+      if (project && project.companyId !== companyId)
+        throw new BadRequestException(
+          'Warehouse and project must belong to the same company',
+        );
+      await this.auth.assertPermission(
+        actorUserId,
+        p.warehousesManage,
+        { companyId, projectId: projectId ?? undefined },
+        tx,
+      );
+      if (project) assertProjectOperation(project, 'configure');
+      const after = await tx.warehouse.create({
+        data: {
+          companyId,
+          projectId,
+          warehouseType,
+          ...coordinates,
+          name,
+          address,
+          isActive: true,
+        },
+      });
+      await auditProject(tx, {
+        companyId,
+        projectId,
+        actorUserId,
+        entityType: 'Warehouse',
+        entityId: after.id,
+        action: 'WAREHOUSE_CREATED',
+        after,
+      });
+      return after;
+    });
+  }
+
+  async update(actorUserId: string, id: string, input: unknown) {
+    const body = fields(
+      input,
+      ['name', 'address', 'isActive', ...coordinateFields],
+      true,
+    );
+    const name =
+      body.name === undefined
+        ? undefined
+        : requiredText(body.name, 'name', 200);
+    const address = optionalText(body.address, 'address', 2000);
+    const coordinates = locationCoordinates(body);
+    const isActive = body.isActive;
+    if (isActive !== undefined && typeof isActive !== 'boolean')
+      throw new BadRequestException('isActive must be boolean');
+    return serializable(this.db, async (tx) => {
+      const { project, ...before } = await this.scopes.resolveWarehouse(id, tx);
+      const { companyId, projectId } = before;
+      await this.auth.assertPermission(
+        actorUserId,
+        p.warehousesManage,
+        { companyId, projectId: projectId ?? undefined },
+        tx,
+      );
+      if (project) assertProjectOperation(project, 'configure');
+      if (isActive === false && before.isActive) {
+        await this.closure.assertLocationCanDeactivate(tx, { warehouseId: id });
+        await tx.inventoryLocation.updateMany({
+          where: { warehouseId: id, isActive: true },
+          data: { isActive: false },
+        });
+      }
+      const after = await tx.warehouse.update({
+        where: { id },
+        data: { name, address, isActive, ...coordinates },
+      });
+      await auditProject(tx, {
+        companyId,
+        projectId,
+        actorUserId,
+        entityType: 'Warehouse',
+        entityId: id,
+        action: 'WAREHOUSE_UPDATED',
+        before,
+        after,
+      });
+      return after;
+    });
   }
 }

@@ -10,12 +10,11 @@ export class AppController {
   @SetMetadata('isPublic', true)
   @Get('health/db')
   async checkDatabase() {
-    const companyCount = await this.prisma.company.count();
+    await this.prisma.$queryRaw`SELECT 1`;
 
     return {
       status: 'ok',
       database: 'connected',
-      companies: companyCount,
     };
   }
 }

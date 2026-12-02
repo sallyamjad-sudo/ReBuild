@@ -105,6 +105,8 @@ model Site {
   projectId String     @db.Uuid
   name      String     @db.VarChar(200)
   address   String?    @db.Text
+  latitude      Decimal?    @db.Decimal(9, 6)
+  longitude     Decimal?    @db.Decimal(9, 6)
   status    SiteStatus
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
@@ -131,6 +133,8 @@ model Warehouse {
   name          String        @db.VarChar(200)
   warehouseType WarehouseType
   address       String?       @db.Text
+  latitude      Decimal?    @db.Decimal(9, 6)
+  longitude     Decimal?    @db.Decimal(9, 6)
   isActive      Boolean       @default(true)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt

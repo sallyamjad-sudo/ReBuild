@@ -44,9 +44,11 @@ export class MaterialMatchingController {
   runMatching(
     @Param('requestItemId', ParseUUIDPipe)
     requestItemId: string,
+    @Req() request: AuthenticatedRequest,
   ) {
     return this.matchingService.runMatching(
       requestItemId,
+      request.user.id,
     );
   }
 
@@ -68,9 +70,11 @@ export class MaterialMatchingController {
   findAll(
     @Param('requestItemId', ParseUUIDPipe)
     requestItemId: string,
+    @Req() request: AuthenticatedRequest,
   ) {
     return this.matchingService.findAll(
       requestItemId,
+      request.user.id,
     );
   }
 
@@ -79,7 +83,8 @@ export class MaterialMatchingController {
   @RequirePermissions('material_matching.read')
   findOne(
     @Param('id', ParseUUIDPipe) id: string,
+    @Req() request: AuthenticatedRequest,
   ) {
-    return this.matchingService.findOne(id);
+    return this.matchingService.findOne(id, request.user.id);
   }
 }

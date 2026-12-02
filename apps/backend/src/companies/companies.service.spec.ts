@@ -1,3 +1,4 @@
+import { AuthorizationService } from '../auth/authorization.service.js';
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { CompaniesService } from './companies.service.js';
@@ -10,6 +11,7 @@ describe('CompaniesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CompaniesService,
+        { provide: AuthorizationService, useValue: {} },
         {
           provide: PrismaService,
           useValue: {},

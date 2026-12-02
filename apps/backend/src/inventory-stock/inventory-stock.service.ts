@@ -1,7 +1,10 @@
+import { assertBatchCanEnterCompany } from '../material-batches/material-batch-scope.js';
+import { inventoryLocationScope, locationScopeRelations, stockLocationFilters } from '../inventory-locations/inventory-location-scope.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { assertLocationAcceptsActivity, assertProjectOperations, ownerProjectId, serializable } from '../projects/project-policy.js';
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -36,18 +39,11 @@ export class InventoryStockService {
     return userId;
   }
 
-  private async getLocationScope(locationId: string) {
+  private async getLocationScope(locationId: string, db: Prisma.TransactionClient = this.prisma) {
     const location =
-      await this.prisma.inventoryLocation.findUnique({
+      await db.inventoryLocation.findUnique({
         where: { id: locationId },
-        include: {
-          site: {
-            include: {
-              project: true,
-            },
-          },
-          warehouse: true,
-        },
+        include: locationScopeRelations,
       });
 
     if (!location) {
@@ -56,40 +52,24 @@ export class InventoryStockService {
       );
     }
 
-    if (
-      (location.site &&
-        (location.site.project.companyId !==
-          location.companyId ||
-          location.site.projectId !==
-            location.site.project.id)) ||
-      (location.warehouse &&
-        location.warehouse.companyId !==
-          location.companyId)
-    ) {
-      throw new ForbiddenException(
-        'Invalid inventory location scope',
-      );
-    }
-
-    return {
-      companyId: location.companyId,
-      projectId: location.site?.projectId,
-      siteId: location.siteId ?? undefined,
-    };
+    return { location, scope: inventoryLocationScope(location) };
   }
 
   private async authorizeLocation(
     userId: string,
     locationId: string,
     permission: PermissionCode,
+    db?: Prisma.TransactionClient,
   ) {
-    const scope = await this.getLocationScope(locationId);
+    const { scope, location } = await this.getLocationScope(locationId, db);
 
     await this.authorization.assertPermission(
       userId,
       permission,
       scope,
+      ...(db ? [db] as const : []),
     );
+    return location;
   }
 
   /**
@@ -101,167 +81,10 @@ export class InventoryStockService {
     userId: string,
     permission: PermissionCode,
   ): Promise<string[]> {
-    const memberships =
-      await this.prisma.companyMember.findMany({
-        where: {
-          userId,
-          status: 'ACTIVE',
-          company: {
-            status: 'ACTIVE',
-          },
-        },
-        include: {
-          roleAssignments: {
-            where: {
-              isActive: true,
-            },
-            include: {
-              role: {
-                include: {
-                  rolePermissions: {
-                    include: {
-                      permission: true,
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      });
-
-    const now = new Date();
-
-    const companyIds = new Set<string>();
-    const projectScopes = new Map<string, Set<string>>();
-    const siteScopes = new Map<string, Set<string>>();
-
-    for (const membership of memberships) {
-      for (const assignment of membership.roleAssignments) {
-        if (
-          assignment.expiresAt &&
-          assignment.expiresAt <= now
-        ) {
-          continue;
-        }
-
-        if (
-          !assignment.role.isActive ||
-          assignment.role.companyId !==
-            membership.companyId
-        ) {
-          continue;
-        }
-
-        const hasPermission =
-          assignment.role.rolePermissions.some(
-            (rolePermission) =>
-              rolePermission.permission.isActive &&
-              rolePermission.permission.code === permission,
-          );
-
-        if (!hasPermission) {
-          continue;
-        }
-
-        if (assignment.scopeType === 'COMPANY') {
-          companyIds.add(membership.companyId);
-        }
-
-        if (
-          assignment.scopeType === 'PROJECT' &&
-          assignment.projectId
-        ) {
-          const projects =
-            projectScopes.get(membership.companyId) ??
-            new Set<string>();
-
-          projects.add(assignment.projectId);
-          projectScopes.set(
-            membership.companyId,
-            projects,
-          );
-        }
-
-        if (
-          assignment.scopeType === 'SITE' &&
-          assignment.siteId
-        ) {
-          const sites =
-            siteScopes.get(membership.companyId) ??
-            new Set<string>();
-
-          sites.add(assignment.siteId);
-          siteScopes.set(membership.companyId, sites);
-        }
-      }
-    }
-
-    const eligibleCompanyIds = new Set([
-      ...companyIds,
-      ...projectScopes.keys(),
-      ...siteScopes.keys(),
-    ]);
-
-    if (eligibleCompanyIds.size === 0) {
-      return [];
-    }
-
-    const locations =
-      await this.prisma.inventoryLocation.findMany({
-        where: {
-          companyId: {
-            in: [...eligibleCompanyIds],
-          },
-        },
-        include: {
-          site: {
-            include: {
-              project: true,
-            },
-          },
-          warehouse: true,
-        },
-      });
-
-    return locations
-      .filter((location) => {
-        if (
-          (location.site &&
-            location.site.project.companyId !==
-              location.companyId) ||
-          (location.warehouse &&
-            location.warehouse.companyId !==
-              location.companyId)
-        ) {
-          return false;
-        }
-
-        if (companyIds.has(location.companyId)) {
-          return true;
-        }
-
-        if (
-          location.site &&
-          projectScopes
-            .get(location.companyId)
-            ?.has(location.site.projectId)
-        ) {
-          return true;
-        }
-
-        if (
-          location.siteId &&
-          siteScopes
-            .get(location.companyId)
-            ?.has(location.siteId)
-        ) {
-          return true;
-        }
-
-        return false;
-      })
-      .map((location) => location.id);
+    const scopes = stockLocationFilters(await this.authorization.grants(userId, [permission]));
+    if (!scopes.length) return [];
+    const locations = await this.prisma.inventoryLocation.findMany({ where: { OR: scopes }, select: { id: true } });
+    return locations.map(({ id }) => id);
   }
 
   async create(data: CreateStockDto, userId?: string) {
@@ -277,59 +100,20 @@ export class InventoryStockService {
       );
     }
 
-    // Authorization occurs before modifying data.
-    await this.authorizeLocation(
-      actorId,
-      data.locationId,
-      'inventory_stock.create',
-    );
-
-    const batch =
-      await this.prisma.materialBatch.findUnique({
-        where: { id: data.batchId },
-        include: {
-          material: true,
-        },
-      });
-
-    if (!batch) {
-      throw new NotFoundException(
-        'Material batch not found',
-      );
-    }
-
-    if (!batch.material.isActive) {
-      throw new BadRequestException(
-        'Material is inactive',
-      );
-    }
-
-    const location =
-      await this.prisma.inventoryLocation.findUnique({
-        where: { id: data.locationId },
-      });
-
-    if (!location) {
-      throw new NotFoundException(
-        'Inventory location not found',
-      );
-    }
-
-    if (!location.isActive) {
-      throw new BadRequestException(
-        'Inventory location is inactive',
-      );
-    }
-
     try {
-      return await this.prisma.inventoryStock.create({
-        data: {
-          batchId: data.batchId,
-          locationId: data.locationId,
-          usableQuantity: 0,
-          quarantinedQuantity: 0,
-          damagedQuantity: 0,
-        },
+      return await serializable(this.prisma, async (tx) => {
+        const location = await this.authorizeLocation(actorId, data.locationId!, 'inventory_stock.create', tx);
+        assertLocationAcceptsActivity(location);
+        await assertProjectOperations(tx, [ownerProjectId(location)], 'initiate');
+
+        const batch = await tx.materialBatch.findUnique({ where: { id: data.batchId }, include: { material: true, supplier: { select: { companyId: true, status: true } } } });
+        if (!batch) throw new NotFoundException('Material batch not found');
+        await assertBatchCanEnterCompany(tx, batch, location.companyId);
+        if (!batch.material.isActive) throw new BadRequestException('Material is inactive');
+
+        return tx.inventoryStock.create({
+          data: { batchId: data.batchId!, locationId: data.locationId!, usableQuantity: 0, quarantinedQuantity: 0, damagedQuantity: 0 },
+        });
       });
     } catch (error: unknown) {
       if (

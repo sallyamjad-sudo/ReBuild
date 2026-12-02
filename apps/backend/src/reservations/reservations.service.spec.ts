@@ -25,6 +25,7 @@ describe('ReservationsService security', () => {
     warehouseId: null,
     isActive: true,
     site: {
+      status: 'ACTIVE',
       projectId: 'project-1',
       project: {
         companyId: 'company-1',
@@ -38,6 +39,7 @@ describe('ReservationsService security', () => {
     request: {
       companyId: 'company-1',
       projectId: 'project-1',
+      siteId: 'site-1',
       status: 'SUBMITTED',
     },
     materialId: 'material-1',
@@ -149,6 +151,7 @@ describe('ReservationsService security', () => {
       {
         companyId: 'company-1',
         projectId: 'project-1',
+        siteId: 'site-1',
       },
     );
 
@@ -276,6 +279,7 @@ describe('ReservationsService security', () => {
 
   it('does not close a reservation without permission', async () => {
     const tx = {
+      site: { findFirst: vi.fn().mockResolvedValue({ id: 'site-1' }) },
       reservation: {
         findUnique: vi.fn().mockResolvedValue(
           reservation,
@@ -314,6 +318,8 @@ describe('ReservationsService security', () => {
 
   it('allows closing an authorized active reservation', async () => {
     const tx = {
+      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ON_HOLD' }]) },
+      site: { findFirst: vi.fn().mockResolvedValue({ id: 'site-1' }) },
       reservation: {
         findUnique: vi.fn().mockResolvedValue(
           reservation,
@@ -353,6 +359,7 @@ describe('ReservationsService security', () => {
         companyId: 'company-1',
         projectId: 'project-1',
       }),
+      tx,
     );
 
     expect(
@@ -371,6 +378,7 @@ describe('ReservationsService security', () => {
 
   it('uses the authenticated user when creating a reservation', async () => {
     const tx = {
+      site: { findFirst: vi.fn().mockResolvedValue({ id: 'site-1' }) },
       materialRequestItem: {
         findUnique: vi.fn().mockResolvedValue(
           requestItem,
@@ -389,6 +397,7 @@ describe('ReservationsService security', () => {
       },
       project: {
         findUnique: vi.fn().mockResolvedValue({
+          status: 'ACTIVE',
           companyId: 'company-1',
         }),
       },
@@ -435,6 +444,7 @@ describe('ReservationsService security', () => {
         companyId: 'company-1',
         projectId: 'project-1',
       }),
+      tx,
     );
 
     expect(

@@ -1,3 +1,4 @@
+import type { AuthorizationService } from '../auth/authorization.service.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client.js';
@@ -27,8 +28,10 @@ describe('MatchConfirmationService', () => {
   let stock: any;
   let allocations: any[];
   let covered: any[];
+  const assertPermission = vi.fn();
 
   beforeEach(() => {
+    assertPermission.mockReset();
     match = {
       id: MATCH_ID,
       confirmation: null,
@@ -66,7 +69,8 @@ describe('MatchConfirmationService', () => {
       location: {
         isActive: true,
         companyId: COMPANY_ID,
-        site: { status: 'ACTIVE' },
+        siteId: SITE_ID, warehouseId: null,
+        site: { status: 'ACTIVE', projectId: PROJECT_ID, project: { companyId: COMPANY_ID } },
         warehouse: null,
       },
     };
@@ -79,7 +83,7 @@ describe('MatchConfirmationService', () => {
     tx = {
       matchResult: { findUnique: vi.fn(async () => match) },
       user: { findUnique: vi.fn(async () => ({ id: USER_ID, status: 'ACTIVE' })) },
-      project: { findUnique: vi.fn(async () => ({ id: PROJECT_ID, companyId: COMPANY_ID })) },
+      project: { findUnique: vi.fn(async () => ({ id: PROJECT_ID, companyId: COMPANY_ID, status: 'ACTIVE' })) },
       site: { findUnique: vi.fn(async () => ({ id: SITE_ID, projectId: PROJECT_ID, status: 'ACTIVE' })) },
       inventoryStock: { findUnique: vi.fn(async () => stock) },
       projectAllocation: { findMany: vi.fn(async () => allocations) },
@@ -96,7 +100,14 @@ describe('MatchConfirmationService', () => {
     prisma = {
       $transaction: vi.fn(async (callback: any) => callback(tx)),
     };
-    service = new MatchConfirmationService(prisma as PrismaService);
+    service = new MatchConfirmationService(prisma as PrismaService, { assertPermission } as unknown as AuthorizationService);
+  });
+
+  it('blocks confirmation when the actor lacks reservation permission at the source', async () => {
+    assertPermission.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Source permission required'));
+    await expect(service.confirm(MATCH_ID, { confirmedById: USER_ID })).rejects.toThrow('Source permission');
+    expect(assertPermission).toHaveBeenLastCalledWith(USER_ID, 'reservation.create', { companyId: COMPANY_ID, projectId: PROJECT_ID, siteId: SITE_ID }, tx);
+    expect(tx.matchConfirmation.create).not.toHaveBeenCalled();
   });
 
   it('atomically creates a confirmation and splits reservations between free stock and own allocation', async () => {

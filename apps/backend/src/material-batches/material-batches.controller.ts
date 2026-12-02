@@ -1,48 +1,57 @@
-
 import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import { MaterialBatchesService } from './material-batches.service.js';
 
 @Controller('material-batches')
 export class MaterialBatchesController {
-  constructor(
-    private readonly batchesService: MaterialBatchesService,
-  ) {}
+  constructor(private readonly batches: MaterialBatchesService) {}
 
   @Post()
-  create(@Body() body: Parameters<MaterialBatchesService['create']>[0]) {
-    return this.batchesService.create(body);
+  create(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
+    return this.batches.create(request.user.id, body);
   }
 
   @Get()
-  findAll(@Query('materialId') materialId?: string) {
-    return this.batchesService.findAll(materialId);
+  list(
+    @Req() request: AuthenticatedRequest,
+    @Query('materialId') materialId?: string,
+  ) {
+    return this.batches.findAll(request.user.id, materialId);
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.batchesService.findOne(id);
+  detail(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.batches.findOne(request.user.id, id);
   }
 
   @Patch(':id')
   update(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: Parameters<MaterialBatchesService['update']>[1],
+    @Body() body: unknown,
   ) {
-    return this.batchesService.update(id, body);
+    return this.batches.update(request.user.id, id, body);
   }
 
   @Delete(':id')
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.batchesService.remove(id);
+  remove(): never {
+    throw new ForbiddenException(
+      'Material batches are retained for traceability',
+    );
   }
 }

@@ -1,3 +1,6 @@
+import { AuthorizationService } from '../auth/authorization.service.js';
+import { stockLocationFilters } from '../inventory-locations/inventory-location-scope.js';
+import { assertProjectOperation, databaseCode } from '../projects/project-policy.js';
 
 import {
   BadRequestException,
@@ -24,7 +27,7 @@ type Candidate = {
 export class MaterialMatchingService {
   private readonly algorithmVersion = '1.0.0';
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly auth: AuthorizationService) {}
 
   private validateId(id: string): string {
   const uuidRegex =
@@ -54,10 +57,7 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
         });
       } catch (error: unknown) {
         if (
-          error !== null &&
-          typeof error === 'object' &&
-          'code' in error &&
-          error.code === 'P2034'
+          databaseCode(error, 'P2034')
         ) {
           if (attempt < 2) continue;
 
@@ -73,7 +73,7 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
     throw new ConflictException('Matching could not be completed');
   }
 
-  async runMatching(requestItemId: string) {
+  async runMatching(requestItemId: string, actor: string) {
     this.validateId(requestItemId);
 
     return this.transaction(async (tx) => {
@@ -134,6 +134,12 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
         );
       }
 
+      await this.auth.assertPermission(actor, 'material_matching.run', {
+        companyId: project.companyId, projectId: project.id, siteId: site.id,
+      }, tx);
+      assertProjectOperation(project, 'initiate');
+      const sourceScopes = stockLocationFilters(await this.auth.grants(actor, ['reservation.create'], tx, project.companyId));
+
       const previousReservations = await tx.reservation.aggregate({
         where: {
           requestItemId,
@@ -150,15 +156,23 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
         item.requestedQuantity.minus(alreadyCovered),
       );
 
-      const stocks = await tx.inventoryStock.findMany({
+      const stocks = sourceScopes.length ? await tx.inventoryStock.findMany({
         where: {
           batch: {
             materialId: item.materialId,
             material: { isActive: true },
+            OR: [{ supplierId: null }, { supplier: { companyId: project.companyId, status: 'ACTIVE' } }],
           },
           location: {
+            AND: [{ OR: sourceScopes }],
             companyId: item.request.companyId,
             isActive: true,
+            OR: [
+              { warehouseId: null, site: { status: 'ACTIVE', project: { companyId: project.companyId, status: 'ACTIVE' } } },
+              { siteId: null, warehouse: { companyId: project.companyId, isActive: true, warehouseType: 'CENTRAL', projectId: null } },
+              { siteId: null, warehouse: { companyId: project.companyId, isActive: true, warehouseType: 'PROJECT',
+                project: { companyId: project.companyId, status: 'ACTIVE' } } },
+            ],
           },
           usableQuantity: { gt: 0 },
         },
@@ -171,7 +185,7 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
             },
           },
         },
-      });
+      }) : [];
 
       const today = new Date();
       today.setUTCHours(0, 0, 0, 0);
@@ -201,7 +215,7 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
         }
 
         const allocations = await tx.projectAllocation.findMany({
-          where: { inventoryStockId: stock.id },
+          where: { inventoryStockId: stock.id, quantity: { gt: 0 } },
           include: {
             reservations: {
               where: { status: 'ACTIVE' },
@@ -514,11 +528,12 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
     });
   }
 
-  async findAll(requestItemId: string) {
+  async findAll(requestItemId: string, actor: string) {
     this.validateId(requestItemId);
 
+    const stockAccess = await this.resultSourceAccess(actor);
     return this.prisma.matchResult.findMany({
-      where: { requestItemId },
+      where: { requestItemId, matchCandidates: stockAccess },
       include: {
         matchCandidates: {
           orderBy: { rank: 'asc' },
@@ -528,11 +543,12 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
     });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, actor: string) {
     this.validateId(id);
 
-    const result = await this.prisma.matchResult.findUnique({
-      where: { id },
+    const stockAccess = await this.resultSourceAccess(actor);
+    const result = await this.prisma.matchResult.findFirst({
+      where: { id, matchCandidates: stockAccess },
       include: {
         requestItem: true,
         matchCandidates: {
@@ -559,5 +575,12 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
     }
 
     return result;
+  }
+
+  private async resultSourceAccess(actor: string): Promise<Prisma.MatchCandidateListRelationFilter> {
+    const scopes = stockLocationFilters(await this.auth.grants(actor, ['inventory_stock.read', 'reservation.create']));
+    return scopes.length
+      ? { every: { inventoryStock: { location: { OR: scopes } } } }
+      : { none: {} };
   }
 }

@@ -1,392 +1,157 @@
-
-import {
-  ForbiddenException,
-  UnauthorizedException,
-} from '@nestjs/common';
-import { Test, TestingModule } from '@nestjs/testing';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { AuthorizationService } from './authorization.service.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
+
+const code = 'projects.read';
+const userId = 'user-1';
+const companyId = 'company-1';
+const projectId = 'project-1';
+const siteId = 'site-1';
+const permission = { permission: { code } };
+const base = {
+  scopeType: 'PROJECT',
+  projectId,
+  siteId: null,
+  project: { companyId },
+  site: null,
+  expiresAt: null,
+  role: { companyId, rolePermissions: [permission] },
+};
 
 describe('AuthorizationService', () => {
-  let service: AuthorizationService;
+  const findMany = vi.fn();
+  const auth = new AuthorizationService({
+    companyMember: { findMany },
+  } as unknown as PrismaService);
+  const scope = { companyId, projectId };
+  const assert = (target = scope) =>
+    auth.assertPermission(userId, code, target);
+  const assignments = (...roleAssignments: object[]) =>
+    findMany.mockResolvedValue([{ companyId, roleAssignments }]);
 
-  const userId = 'user-1';
-  const companyId = 'company-1';
-  const projectId = 'project-1';
-  const siteId = 'site-1';
-  const permissionCode = 'inventory_stock.read';
-
-  const prisma = {
-    companyMember: {
-      findUnique: vi.fn(),
-    },
-  };
-
-  const makeAssignment = (
-    overrides: Record<string, any> = {},
-  ) => ({
-    isActive: true,
-    expiresAt: null,
-    scopeType: 'PROJECT',
-    projectId,
-    siteId: null,
-    role: {
-      isActive: true,
-      companyId,
-      rolePermissions: [
-        {
-          permission: {
-            code: permissionCode,
-            isActive: true,
-          },
-        },
-      ],
-    },
-    ...overrides,
+  beforeEach(() => {
+    findMany.mockReset();
+    assignments(base);
   });
 
-  const makeMembership = (
-    assignments = [makeAssignment()],
-  ) => ({
-    userId,
-    companyId,
-    status: 'ACTIVE',
-    company: {
-      id: companyId,
-      status: 'ACTIVE',
-    },
-    roleAssignments: assignments,
-  });
-
-  beforeEach(async () => {
-    vi.resetAllMocks();
-
-    const module: TestingModule =
-      await Test.createTestingModule({
-        providers: [
-          AuthorizationService,
-          {
-            provide: PrismaService,
-            useValue: prisma,
-          },
-        ],
-      }).compile();
-
-    service = module.get<AuthorizationService>(
-      AuthorizationService,
-    );
-
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership(),
-    );
-  });
-
-  it('allows access with a matching PROJECT permission', async () => {
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).resolves.toBeUndefined();
-
-    expect(
-      prisma.companyMember.findUnique,
-    ).toHaveBeenCalledWith(
+  it('filters user, membership, company, role, assignment, expiry, and permission state in the database', async () => {
+    await expect(assert()).resolves.toBeUndefined();
+    expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          companyId_userId: {
-            companyId,
-            userId,
-          },
+          userId,
+          companyId,
+          status: 'ACTIVE',
+          company: { status: 'ACTIVE' },
+          user: { status: 'ACTIVE' },
         },
+        select: expect.objectContaining({
+          roleAssignments: expect.objectContaining({
+            where: {
+              isActive: true,
+              OR: [
+                { expiresAt: null },
+                { expiresAt: { gt: expect.any(Date) } },
+              ],
+              role: {
+                isActive: true,
+                rolePermissions: {
+                  some: {
+                    permission: { isActive: true, code: { in: [code] } },
+                  },
+                },
+              },
+            },
+          }),
+        }),
       }),
     );
   });
 
-  it('denies access without an authenticated user', async () => {
+  it('denies access without authentication or a verified company scope', async () => {
+    await expect(auth.assertPermission('', code, scope)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
     await expect(
-      service.assertPermission(
-        '',
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
-
-    expect(
-      prisma.companyMember.findUnique,
-    ).not.toHaveBeenCalled();
-  });
-
-  it('denies access without a verified company scope', async () => {
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId: '' },
-      ),
+      auth.assertPermission(userId, code, { companyId: '' }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(
-      prisma.companyMember.findUnique,
-    ).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
   });
 
-  it('denies access when company membership does not exist', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(null);
+  it.each(['inactive user', 'inactive membership', 'inactive company'])(
+    'denies %s excluded by the membership query',
+    async () => {
+      findMany.mockResolvedValue([]);
+      await expect(assert()).rejects.toBeInstanceOf(ForbiddenException);
+    },
+  );
 
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+  it.each([
+    'expired assignment',
+    'disabled role',
+    'disabled permission',
+    'missing permission',
+  ])('denies %s excluded by the grant query', async () => {
+    assignments();
+    await expect(assert()).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('denies inactive company membership', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue({
-      ...makeMembership(),
-      status: 'INACTIVE',
+  it('allows well-formed company scope across that company', async () => {
+    assignments({
+      ...base,
+      scopeType: 'COMPANY',
+      projectId: null,
+      project: null,
     });
-
     await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
+      assert({ companyId, projectId: 'different' }),
+    ).resolves.toBeUndefined();
+    await expect(
+      assert({ companyId: 'different', projectId }),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('denies access when the company is inactive', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue({
-      ...makeMembership(),
-      company: {
-        id: companyId,
-        status: 'INACTIVE',
-      },
+  it('denies another project and company-only actions from project scope', async () => {
+    await expect(
+      assert({ companyId, projectId: 'different' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      auth.assertPermission(userId, code, { companyId }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('allows a site grant only on the verified site in its own project', async () => {
+    assignments({
+      ...base,
+      scopeType: 'SITE',
+      projectId: null,
+      project: null,
+      siteId,
+      site: { projectId, project: { companyId } },
     });
-
     await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('allows COMPANY scope across projects in the same company', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          scopeType: 'COMPANY',
-          projectId: null,
-          siteId: null,
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        {
-          companyId,
-          projectId: 'another-project',
-        },
-      ),
+      auth.assertPermission(userId, code, { ...scope, siteId }),
     ).resolves.toBeUndefined();
-  });
-
-  it('denies PROJECT scope for another project', async () => {
     await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        {
-          companyId,
-          projectId: 'another-project',
-        },
-      ),
+      auth.assertPermission(userId, code, { ...scope, siteId: 'different' }),
     ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(assert()).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('allows matching SITE scope', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          scopeType: 'SITE',
-          projectId: null,
-          siteId,
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        {
-          companyId,
-          siteId,
-        },
-      ),
-    ).resolves.toBeUndefined();
-  });
-
-  it('denies SITE scope for another site', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          scopeType: 'SITE',
-          projectId: null,
-          siteId,
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        {
-          companyId,
-          siteId: 'another-site',
-        },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('denies expired role assignments', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          expiresAt: new Date('2020-01-01'),
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('denies inactive roles', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          role: {
-            isActive: false,
-            companyId,
-            rolePermissions: [
-              {
-                permission: {
-                  code: permissionCode,
-                  isActive: true,
-                },
-              },
-            ],
-          },
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('denies roles belonging to another company', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          role: {
-            isActive: true,
-            companyId: 'another-company',
-            rolePermissions: [
-              {
-                permission: {
-                  code: permissionCode,
-                  isActive: true,
-                },
-              },
-            ],
-          },
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('denies inactive permissions', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([
-        makeAssignment({
-          role: {
-            isActive: true,
-            companyId,
-            rolePermissions: [
-              {
-                permission: {
-                  code: permissionCode,
-                  isActive: false,
-                },
-              },
-            ],
-          },
-        }),
-      ]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('denies missing permission codes', async () => {
-    await expect(
-      service.assertPermission(
-        userId,
-        'inventory_stock.create',
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('denies assignments when no active role is returned', async () => {
-    prisma.companyMember.findUnique.mockResolvedValue(
-      makeMembership([]),
-    );
-
-    await expect(
-      service.assertPermission(
-        userId,
-        permissionCode,
-        { companyId, projectId },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+  it.each([
+    { scopeType: 'COMPANY' },
+    { siteId },
+    { project: { companyId: 'foreign' } },
+    { role: { ...base.role, companyId: 'foreign' } },
+    {
+      scopeType: 'SITE',
+      projectId: null,
+      siteId,
+      site: { projectId, project: { companyId: 'foreign' } },
+    },
+  ])('rejects malformed or inconsistent grants (%o)', async (override) => {
+    assignments({ ...base, ...override });
+    await expect(assert()).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

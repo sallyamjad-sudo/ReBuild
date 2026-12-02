@@ -1,3 +1,6 @@
+import { auditProject } from '../projects/project-audit.js';
+import { assertProjectOperation, databaseCode } from '../projects/project-policy.js';
+import { AuthorizationService } from '../auth/authorization.service.js';
 
 import {
   BadRequestException,
@@ -47,7 +50,7 @@ type UpdateItemDto = {
 
 @Injectable()
 export class MaterialRequestsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly auth: AuthorizationService) {}
 
   private validateId(value: unknown, field: string): string {
     if (
@@ -150,10 +153,7 @@ export class MaterialRequestsService {
         });
       } catch (error: unknown) {
         if (
-          error !== null &&
-          typeof error === 'object' &&
-          'code' in error &&
-          error.code === 'P2034'
+          databaseCode(error, 'P2034')
         ) {
           if (attempt < 2) continue;
 
@@ -174,9 +174,11 @@ export class MaterialRequestsService {
   private async requireDraft(
     tx: Prisma.TransactionClient,
     requestId: string,
+    actor: string,
+    permission = 'material_requests.update',
   ) {
     const request = await tx.materialRequest.findUnique({
-      where: { id: requestId },
+      where: { id: requestId }, include: { project: true, site: true },
     });
 
     if (!request) {
@@ -185,6 +187,9 @@ export class MaterialRequestsService {
       );
     }
 
+    await this.authorizeRequest(tx, actor, request, permission);
+    assertProjectOperation(request.project, 'initiate');
+    if (request.site.status !== 'ACTIVE') throw new ConflictException('Request site is inactive');
     if (request.status !== 'DRAFT') {
       throw new ConflictException(
         'Only DRAFT material requests can be modified',
@@ -259,101 +264,6 @@ export class MaterialRequestsService {
           ? null
           : this.parseNotes(input.notes),
     };
-  }
-
-  private async requireCreatePermission(
-    tx: Prisma.TransactionClient,
-    userId: string,
-    companyId: string,
-    projectId: string,
-    siteId: string,
-  ): Promise<void> {
-    const membership = await tx.companyMember.findUnique({
-      where: {
-        companyId_userId: {
-          companyId,
-          userId,
-        },
-      },
-      include: {
-        company: true,
-        roleAssignments: {
-          where: {
-            isActive: true,
-          },
-          include: {
-            role: {
-              include: {
-                rolePermissions: {
-                  include: {
-                    permission: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (
-      !membership ||
-      membership.status !== 'ACTIVE' ||
-      membership.company.status !== 'ACTIVE'
-    ) {
-      throw new ForbiddenException(
-        'No active company membership',
-      );
-    }
-
-    const now = new Date();
-
-    for (const assignment of membership.roleAssignments) {
-      if (
-        assignment.expiresAt &&
-        assignment.expiresAt <= now
-      ) {
-        continue;
-      }
-
-      if (
-        !assignment.role.isActive ||
-        assignment.role.companyId !== companyId
-      ) {
-        continue;
-      }
-
-      const scopeMatches =
-        assignment.scopeType === 'COMPANY' ||
-        (
-          assignment.scopeType === 'PROJECT' &&
-          assignment.projectId === projectId
-        ) ||
-        (
-          assignment.scopeType === 'SITE' &&
-          assignment.siteId === siteId
-        );
-
-      if (!scopeMatches) {
-        continue;
-      }
-
-      const hasPermission =
-        assignment.role.rolePermissions.some(
-          (rolePermission) =>
-            rolePermission.permission.isActive &&
-            rolePermission.permission.code ===
-              'material_requests.create',
-        );
-
-      if (hasPermission) {
-        return;
-      }
-    }
-
-    throw new ForbiddenException(
-      'Insufficient permissions',
-    );
   }
 
   async create(
@@ -480,13 +390,9 @@ export class MaterialRequestsService {
         );
       }
 
-      await this.requireCreatePermission(
-        tx,
-        requestedById,
-        companyId,
-        projectId,
-        siteId,
-      );
+      await this.auth.assertPermission(requestedById, 'material_requests.create', { companyId, projectId, siteId }, tx);
+      assertProjectOperation(project, 'initiate');
+      if (site.status !== 'ACTIVE') throw new ConflictException('Request site is inactive');
 
       const preparedItems = [];
 
@@ -561,99 +467,10 @@ async findAll(
     ? this.validateId(projectId, 'projectId')
     : undefined;
 
-  const memberships = await this.prisma.companyMember.findMany({
-    where: {
-      userId,
-      status: 'ACTIVE',
-      company: {
-        status: 'ACTIVE',
-      },
-    },
-    include: {
-      roleAssignments: {
-        where: {
-          isActive: true,
-        },
-        include: {
-          role: {
-            include: {
-              rolePermissions: {
-                include: {
-                  permission: true,
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
-
-  const now = new Date();
-
-  const accessibleScopes: Prisma.MaterialRequestWhereInput[] = [];
-
-  for (const membership of memberships) {
-    if (
-      validCompanyId &&
-      membership.companyId !== validCompanyId
-    ) {
-      continue;
-    }
-
-    for (const assignment of membership.roleAssignments) {
-      if (
-        assignment.expiresAt &&
-        assignment.expiresAt <= now
-      ) {
-        continue;
-      }
-
-      if (
-        !assignment.role.isActive ||
-        assignment.role.companyId !== membership.companyId
-      ) {
-        continue;
-      }
-
-      const canRead = assignment.role.rolePermissions.some(
-        (rolePermission) =>
-          rolePermission.permission.isActive &&
-          rolePermission.permission.code ===
-            'material_requests.read',
-      );
-
-      if (!canRead) {
-        continue;
-      }
-
-      if (assignment.scopeType === 'COMPANY') {
-        accessibleScopes.push({
-          companyId: membership.companyId,
-        });
-      } else if (
-        assignment.scopeType === 'PROJECT' &&
-        assignment.projectId
-      ) {
-        accessibleScopes.push({
-          companyId: membership.companyId,
-          projectId: assignment.projectId,
-        });
-      } else if (
-        assignment.scopeType === 'SITE' &&
-        assignment.siteId
-      ) {
-        accessibleScopes.push({
-          companyId: membership.companyId,
-          siteId: assignment.siteId,
-        });
-      }
-    }
-  }
-
-  if (accessibleScopes.length === 0) {
-    return [];
-  }
+  const grants = await this.auth.grants(userId, ['material_requests.read'], undefined, validCompanyId);
+  const accessibleScopes: Prisma.MaterialRequestWhereInput[] = grants.map(({ companyId, projectId, siteId }) =>
+    ({ companyId, projectId, siteId, project: { companyId }, site: { project: { companyId, id: projectId } } }));
+  if (!accessibleScopes.length) return [];
 
   return this.prisma.materialRequest.findMany({
     where: {
@@ -714,6 +531,7 @@ async findAll(
   async update(
     id: string,
     body: UpdateRequestDto,
+    actor: string,
   ) {
     const requestId = this.validateId(
       id,
@@ -760,6 +578,7 @@ async findAll(
       await this.requireDraft(
         tx,
         requestId,
+        actor,
       );
 
       return tx.materialRequest.update({
@@ -777,6 +596,7 @@ async findAll(
   async addItem(
     id: string,
     body: MaterialItemDto,
+    actor: string,
   ) {
     const requestId = this.validateId(
       id,
@@ -787,6 +607,7 @@ async findAll(
       await this.requireDraft(
         tx,
         requestId,
+        actor,
       );
 
       const count =
@@ -823,6 +644,7 @@ async findAll(
     id: string,
     itemId: string,
     body: UpdateItemDto,
+    actor: string,
   ) {
     const requestId = this.validateId(
       id,
@@ -844,6 +666,7 @@ async findAll(
       await this.requireDraft(
         tx,
         requestId,
+        actor,
       );
 
       const item =
@@ -933,6 +756,7 @@ async findAll(
   async removeItem(
     id: string,
     itemId: string,
+    actor: string,
   ) {
     const requestId = this.validateId(
       id,
@@ -948,6 +772,7 @@ async findAll(
       await this.requireDraft(
         tx,
         requestId,
+        actor,
       );
 
       const item =
@@ -985,7 +810,7 @@ async findAll(
     });
   }
 
-  async submit(id: string) {
+  async submit(id: string, actor: string) {
     const requestId = this.validateId(
       id,
       'id',
@@ -995,6 +820,8 @@ async findAll(
       await this.requireDraft(
         tx,
         requestId,
+        actor,
+        'material_requests.submit',
       );
 
       const count =
@@ -1021,6 +848,50 @@ async findAll(
           materialRequestItems: true,
         },
       });
+    });
+  }
+
+  private async authorizeRequest(tx: Prisma.TransactionClient, actor: string,
+    request: { companyId: string; projectId: string; siteId: string; project: { companyId: string }; site: { projectId: string } },
+    permission: string,
+  ) {
+    if (request.project.companyId !== request.companyId || request.site.projectId !== request.projectId) {
+      throw new ForbiddenException('Invalid material request scope');
+    }
+    await this.auth.assertPermission(actor, permission, {
+      companyId: request.companyId, projectId: request.projectId, siteId: request.siteId,
+    }, tx);
+  }
+
+  async cancel(id: string, actor: string) {
+    return this.transaction(async (tx) => {
+      const request = await tx.materialRequest.findUnique({ where: { id }, include: { project: true, site: true } });
+      if (!request) throw new NotFoundException('Material request not found');
+      await this.authorizeRequest(tx, actor, request, 'material_requests.cancel');
+      assertProjectOperation(request.project, 'settle');
+      if (!['DRAFT', 'SUBMITTED', 'PARTIALLY_FULFILLED'].includes(request.status)) {
+        throw new ConflictException('Only open material requests can be cancelled');
+      }
+      const reservation = { requestItem: { requestId: id } };
+      const [active, transfers] = await Promise.all([
+        tx.reservation.count({ where: { ...reservation, status: 'ACTIVE' } }),
+        tx.transfer.count({ where: {
+          status: { in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_TRANSIT', 'PARTIALLY_RECEIVED'] },
+          transferItems: { some: { reservation } },
+        } }),
+      ]);
+      if (active || transfers) throw new ConflictException('Settle reservations and transfers before cancelling the request');
+      // Consumed reservations are the existing fulfillment ledger. Preserve their quantities and units.
+      const fulfilledItems = await tx.materialRequestItem.count({
+        where: { requestId: id, reservations: { some: { status: 'CONSUMED' } } },
+      });
+      const after = await tx.materialRequest.update({ where: { id, status: request.status }, data: { status: 'CANCELLED' } });
+      await auditProject(tx, {
+        companyId: request.companyId, projectId: request.projectId, actorUserId: actor,
+        entityType: 'MaterialRequest', entityId: id, action: 'MATERIAL_REQUEST_CANCELLED',
+        before: { ...request, fulfilledItems }, after: { ...after, fulfilledItems },
+      });
+      return after;
     });
   }
 }
