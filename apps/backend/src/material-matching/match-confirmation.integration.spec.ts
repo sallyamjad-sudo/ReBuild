@@ -1,3 +1,4 @@
+import { AuthorizationService } from '../auth/authorization.service.js';
 /**
  * PostgreSQL integration tests for MatchConfirmationService.
  * Run ONLY against the dedicated rebuild_test_db database:
@@ -8,16 +9,16 @@
  */
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '../generated/prisma/client.js';
+import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MatchConfirmationService } from './match-confirmation.service.js';
 
 const enabled = process.env.RUN_DB_INTEGRATION === '1';
 const integration = enabled ? describe : describe.skip;
-const TRIGGER = 'rebuild_test_fail_second_reservation';
-const FN = 'rebuild_test_fail_second_reservation_fn';
+let permissionIds: string[];
+const createdPermissions: string[] = [];
 
 const made = {
   company: [] as string[], user: [] as string[], category: [] as string[],
@@ -44,11 +45,6 @@ function requireTestUrl(): string {
   return raw;
 }
 
-async function removeFailureTrigger() {
-  await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${TRIGGER} ON "Reservation"`);
-  await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${FN}()`);
-}
-
 async function cleanFixture() {
   // Delete in foreign-key dependency order, scoped to IDs made by this test.
   if (made.item.length) await db.reservation.deleteMany({ where: { requestItemId: { in: made.item } } });
@@ -63,6 +59,13 @@ async function cleanFixture() {
   if (made.batch.length) await db.materialBatch.deleteMany({ where: { id: { in: made.batch } } });
   if (made.location.length) await db.inventoryLocation.deleteMany({ where: { id: { in: made.location } } });
   if (made.site.length) await db.site.deleteMany({ where: { id: { in: made.site } } });
+  if (made.company.length) {
+    const companyId = { in: made.company };
+    await db.roleAssignment.deleteMany({ where: { companyMember: { companyId } } });
+    await db.rolePermission.deleteMany({ where: { role: { companyId } } });
+    await db.role.deleteMany({ where: { companyId } });
+    await db.companyMember.deleteMany({ where: { companyId } });
+  }
   if (made.project.length) await db.project.deleteMany({ where: { id: { in: made.project } } });
   if (made.material.length) await db.material.deleteMany({ where: { id: { in: made.material } } });
   if (made.category.length) await db.materialCategory.deleteMany({ where: { id: { in: made.category } } });
@@ -81,6 +84,12 @@ async function fixture(quantities: number[], requests: number) {
     firstName: 'Integration', lastName: 'Tester', status: 'ACTIVE',
   } });
   track('user', user.id);
+  const member = await db.companyMember.create({ data: { companyId: company.id, userId: user.id, status: 'ACTIVE' } });
+  const role = await db.role.create({ data: { companyId: company.id, code: 'confirm-fixture', name: 'Confirm fixture' } });
+  await db.rolePermission.createMany({ data: permissionIds.map((permissionId) => ({ roleId: role.id, permissionId })) });
+  await db.roleAssignment.create({ data: {
+    roleId: role.id, companyMemberId: member.id, scopeType: 'COMPANY', assignedById: user.id, assignedAt: new Date(),
+  } });
   const project = await db.project.create({ data: {
     companyId: company.id, code: `IT-${suffix}`, name: 'Integration project', status: 'ACTIVE',
   } });
@@ -159,38 +168,61 @@ integration('Match confirmation — real PostgreSQL integration', () => {
       await db.$disconnect();
       throw new Error('SAFETY STOP: connected to the wrong database');
     }
-    service = new MatchConfirmationService(db as unknown as PrismaService);
+    permissionIds = await Promise.all(['material_matching.confirm', 'reservation.create'].map(async (code) => {
+      const existing = await db.permission.findUnique({ where: { code } });
+      if (existing && !existing.isActive) throw new Error('Required permission is disabled in the dedicated database');
+      if (existing) return existing.id;
+      const [resource, action] = code.split('.');
+      const permission = await db.permission.create({ data: { code, action, resource, isActive: true } });
+      createdPermissions.push(permission.id);
+      return permission.id;
+    }));
+    const prisma = db as unknown as PrismaService;
+    service = new MatchConfirmationService(prisma, new AuthorizationService(prisma));
   });
 
   afterEach(async () => {
     if (!db) return;
-    try { await removeFailureTrigger(); } finally { await cleanFixture(); }
+    await cleanFixture();
   });
-  afterAll(async () => { if (db) await db.$disconnect(); });
+  afterAll(async () => {
+    if (!db) return;
+    try {
+      if (createdPermissions.length) await db.permission.deleteMany({ where: { id: { in: createdPermissions }, rolePermissions: { none: {} } } });
+    } finally {
+      await db.$disconnect();
+    }
+  });
 
   it('rolls back the confirmation AND first reservation when the second insert fails', async () => {
     const data = await fixture([6, 4], 1);
     const target = data.items[0];
 
-    // Test-only DB trigger: the first reservation (6) succeeds; second (4) throws.
-    await db.$executeRawUnsafe(`
-      CREATE FUNCTION ${FN}() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN
-        IF NEW."quantity" = 4 THEN
-          RAISE EXCEPTION 'intentional integration test failure';
-        END IF;
-        RETURN NEW;
-      END;
-      $$
-    `);
-    await db.$executeRawUnsafe(`
-      CREATE TRIGGER ${TRIGGER}
-      BEFORE INSERT ON "Reservation"
-      FOR EACH ROW EXECUTE FUNCTION ${FN}()
-    `);
-
-    await expect(service.confirm(target.result, { confirmedById: data.userId }))
-      .rejects.toThrow();
+    const original = db.$transaction.bind(db);
+    let attemptedInserts = 0;
+    const injectFault = vi.spyOn(db, '$transaction').mockImplementationOnce((work, options) =>
+      original((tx) => work(new Proxy(tx, {
+        get(target, key, receiver) {
+          if (key === 'reservation') return new Proxy(target.reservation, {
+            get(reservations, operation, delegate) {
+              if (operation === 'create') return (args: Prisma.ReservationCreateArgs) => {
+                attemptedInserts++;
+                if (attemptedInserts === 2) throw new Error('intentional integration test failure');
+                return reservations.create(args);
+              };
+              return Reflect.get(reservations, operation, delegate);
+            },
+          });
+          return Reflect.get(target, key, receiver);
+        },
+      })), options));
+    try {
+      await expect(service.confirm(target.result, { confirmedById: data.userId }))
+        .rejects.toThrow('intentional integration test failure');
+    } finally {
+      injectFault.mockRestore();
+    }
+    expect(attemptedInserts).toBe(2);
 
     expect(await db.matchConfirmation.count({ where: { matchResultId: target.result } })).toBe(0);
     expect(await db.reservation.count({ where: { requestItemId: target.item } })).toBe(0);

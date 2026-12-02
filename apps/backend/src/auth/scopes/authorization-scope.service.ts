@@ -1,105 +1,88 @@
-
 import {
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-
+import type { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
-
-export type AuthorizationScope = {
-  companyId: string;
-  projectId?: string;
-  siteId?: string;
-};
+import type { PermissionScope } from '../authorization.service.js';
 
 @Injectable()
 export class AuthorizationScopeService {
-  constructor(
-    private readonly prisma: PrismaService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
+
+  async resolveProject(id: string, db: Prisma.TransactionClient = this.prisma) {
+    const project = await db.project.findUnique({ where: { id } });
+    if (!project) throw new NotFoundException('Project not found');
+    return project;
+  }
+
+  async resolveSite(id: string, db: Prisma.TransactionClient = this.prisma) {
+    const site = await db.site.findUnique({
+      where: { id },
+      include: { project: true },
+    });
+    if (!site) throw new NotFoundException('Site not found');
+    return site;
+  }
+
+  async resolveWarehouse(
+    id: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ) {
+    const warehouse = await db.warehouse.findUnique({
+      where: { id },
+      include: { project: true },
+    });
+    if (!warehouse) throw new NotFoundException('Warehouse not found');
+    if (
+      warehouse.warehouseType === 'CENTRAL'
+        ? warehouse.projectId !== null
+        : !warehouse.project ||
+          warehouse.project.companyId !== warehouse.companyId
+    ) {
+      throw new ForbiddenException('Invalid warehouse scope');
+    }
+    return warehouse;
+  }
 
   async resolveMaterialRequest(
     requestId: string,
-  ): Promise<AuthorizationScope> {
-    const materialRequest =
-      await this.prisma.materialRequest.findUnique({
-        where: { id: requestId },
-        include: {
-          project: true,
-          site: true,
-        },
-      });
-
-    if (!materialRequest) {
-      throw new NotFoundException(
-        'Material request not found',
-      );
-    }
-
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<PermissionScope> {
+    const request = await db.materialRequest.findUnique({
+      where: { id: requestId },
+      include: { project: true, site: true },
+    });
+    if (!request) throw new NotFoundException('Material request not found');
     if (
-      materialRequest.project.companyId !==
-        materialRequest.companyId ||
-      materialRequest.site.projectId !==
-        materialRequest.projectId
+      request.project.companyId !== request.companyId ||
+      request.site.projectId !== request.projectId
     ) {
-      throw new ForbiddenException(
-        'Invalid material request scope',
-      );
+      throw new ForbiddenException('Invalid material request scope');
     }
-
     return {
-      companyId: materialRequest.companyId,
-      projectId: materialRequest.projectId,
-      siteId: materialRequest.siteId,
+      companyId: request.companyId,
+      projectId: request.projectId,
+      siteId: request.siteId,
     };
   }
 
-  async resolveRequestItem(
-    requestItemId: string,
-  ): Promise<AuthorizationScope> {
-    const item =
-      await this.prisma.materialRequestItem.findUnique({
-        where: { id: requestItemId },
-        select: {
-          requestId: true,
-        },
-      });
-
-    if (!item) {
-      throw new NotFoundException(
-        'Material request item not found',
-      );
-    }
-
-    return this.resolveMaterialRequest(
-      item.requestId,
-    );
+  async resolveRequestItem(requestItemId: string): Promise<PermissionScope> {
+    const item = await this.prisma.materialRequestItem.findUnique({
+      where: { id: requestItemId },
+      select: { requestId: true },
+    });
+    if (!item) throw new NotFoundException('Material request item not found');
+    return this.resolveMaterialRequest(item.requestId);
   }
 
-  async resolveMatchResult(
-    matchResultId: string,
-  ): Promise<AuthorizationScope> {
-    const matchResult =
-      await this.prisma.matchResult.findUnique({
-        where: { id: matchResultId },
-        select: {
-          requestItem: {
-            select: {
-              requestId: true,
-            },
-          },
-        },
-      });
-
-    if (!matchResult) {
-      throw new NotFoundException(
-        'Matching result not found',
-      );
-    }
-
-    return this.resolveMaterialRequest(
-      matchResult.requestItem.requestId,
-    );
+  async resolveMatchResult(matchResultId: string): Promise<PermissionScope> {
+    const result = await this.prisma.matchResult.findUnique({
+      where: { id: matchResultId },
+      select: { requestItem: { select: { requestId: true } } },
+    });
+    if (!result) throw new NotFoundException('Matching result not found');
+    return this.resolveMaterialRequest(result.requestItem.requestId);
   }
 }

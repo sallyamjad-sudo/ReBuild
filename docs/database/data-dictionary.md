@@ -64,6 +64,8 @@ Represents a physical construction site belonging to a Project.
 | projectId | UUID | FK -> Project.id |
 | name | VARCHAR(200) | NOT NULL |
 | address | TEXT | NULL |
+| latitude | DECIMAL(9,6) | NULL, WGS84 degrees from -90 to 90 |
+| longitude | DECIMAL(9,6) | NULL, WGS84 degrees from -180 to 180 |
 | status | ENUM | ACTIVE, INACTIVE |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
@@ -84,6 +86,8 @@ Represents a central or project-dedicated warehouse.
 | name | VARCHAR(200) | NOT NULL |
 | warehouseType | ENUM | CENTRAL, PROJECT |
 | address | TEXT | NULL |
+| latitude | DECIMAL(9,6) | NULL, WGS84 degrees from -90 to 90 |
+| longitude | DECIMAL(9,6) | NULL, WGS84 degrees from -180 to 180 |
 | isActive | BOOLEAN | DEFAULT true |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
@@ -133,7 +137,7 @@ Relationships:
 6. Cross-company transfers are outside the initial scope.
 7. Referential integrity and cross-table ownership rules must be enforced through database constraints and/or transaction-safe application logic.
 8. ENUM values and indexing strategies are preliminary.
-9. No database migrations are approved at this stage.
+9. The Site and Warehouse coordinate migration is approved. Each coordinate pair is either fully populated, within WGS84 bounds, or both values are NULL.
 
 ---
 

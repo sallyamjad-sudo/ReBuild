@@ -1,3 +1,5 @@
+import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
+import { assertLocationAcceptsActivity, assertProjectOperation, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
 
 import {
   BadRequestException,
@@ -13,7 +15,6 @@ import { Prisma } from '../generated/prisma/client.js';
 
 import {
   AuthorizationService,
-  type PermissionScope,
 } from '../auth/authorization.service.js';
 
 type CreateAllocationDto = {
@@ -26,29 +27,13 @@ type UpdateAllocationDto = {
   quantity?: string | number;
 };
 
-type AllocationLocation = {
-  companyId: string;
-  siteId: string | null;
-  warehouseId: string | null;
-  isActive: boolean;
-  site: {
-    projectId: string;
-    project: {
-      companyId: string;
-    };
-  } | null;
-  warehouse: {
-    companyId: string;
-  } | null;
-};
-
 type AllocationAccess = {
   project: {
     id: string;
     companyId: string;
   };
   inventoryStock: {
-    location: AllocationLocation;
+    location: Parameters<typeof inventoryLocationScope>[0];
   };
 };
 
@@ -57,14 +42,7 @@ const allocationRelations = {
   inventoryStock: {
     include: {
       location: {
-        include: {
-          site: {
-            include: {
-              project: true,
-            },
-          },
-          warehouse: true,
-        },
+        include: locationScopeRelations,
       },
     },
   },
@@ -87,7 +65,7 @@ export class ProjectAllocationsService {
     return userId;
   }
 
-  private parseQuantity(value: unknown): Prisma.Decimal {
+  private parseQuantity(value: unknown, allowZero = false): Prisma.Decimal {
     const text = String(value ?? '');
 
     if (!/^\d{1,15}(\.\d{1,3})?$/.test(text)) {
@@ -98,7 +76,7 @@ export class ProjectAllocationsService {
 
     const quantity = new Prisma.Decimal(text);
 
-    if (quantity.lte(0)) {
+    if (!allowZero && quantity.lte(0)) {
       throw new BadRequestException(
         'Quantity must be greater than zero',
       );
@@ -107,50 +85,11 @@ export class ProjectAllocationsService {
     return quantity;
   }
 
-  private getLocationScope(
-    location: AllocationLocation,
-  ): PermissionScope {
-    if (location.siteId && location.site) {
-      if (
-        location.site.project.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid inventory location company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-        projectId: location.site.projectId,
-        siteId: location.siteId,
-      };
-    }
-
-    if (location.warehouseId && location.warehouse) {
-      if (
-        location.warehouse.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid warehouse company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-      };
-    }
-
-    throw new ForbiddenException(
-      'Inventory location has no valid scope',
-    );
-  }
-
   private async authorizeAllocation(
     userId: string,
     permissionCode: string,
     allocation: AllocationAccess,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
     const project = allocation.project;
     const location =
@@ -170,13 +109,15 @@ export class ProjectAllocationsService {
         companyId: project.companyId,
         projectId: project.id,
       },
+      ...(tx ? [tx] as const : []),
     );
 
     // User must also have access to stock location.
     await this.authorization.assertPermission(
       userId,
       permissionCode,
-      this.getLocationScope(location),
+      inventoryLocationScope(location),
+      ...(tx ? [tx] as const : []),
     );
   }
 
@@ -191,10 +132,7 @@ export class ProjectAllocationsService {
         });
       } catch (error: unknown) {
         if (
-          typeof error === 'object' &&
-          error !== null &&
-          'code' in error &&
-          error.code === 'P2034'
+          databaseCode(error, 'P2034')
         ) {
           if (attempt < 2) {
             continue;
@@ -225,14 +163,7 @@ export class ProjectAllocationsService {
       },
       include: {
         location: {
-          include: {
-            site: {
-              include: {
-                project: true,
-              },
-            },
-            warehouse: true,
-          },
+          include: locationScopeRelations,
         },
       },
     });
@@ -378,7 +309,13 @@ export class ProjectAllocationsService {
           project,
           inventoryStock: stock,
         },
+        tx,
       );
+
+      assertProjectOperation(project, 'initiate');
+      assertLocationAcceptsActivity(stock.location);
+      const sourceProject = ownerProjectId(stock.location);
+      if (sourceProject && sourceProject !== project.id) await assertProjectOperations(tx, [sourceProject], 'initiate');
 
       await this.checkAvailableQuantity(
         tx,
@@ -408,6 +345,7 @@ export class ProjectAllocationsService {
     const allocations =
       await this.prisma.projectAllocation.findMany({
         where: {
+          quantity: { gt: 0 },
           ...(projectId
             ? { projectId }
             : {}),
@@ -503,6 +441,7 @@ export class ProjectAllocationsService {
 
     const quantity = this.parseQuantity(
       data?.quantity,
+      true,
     );
 
     return this.runTransaction(async (tx) => {
@@ -524,14 +463,18 @@ export class ProjectAllocationsService {
         authenticatedUserId,
         'project_allocation.update',
         allocation,
+        tx,
       );
 
-      await this.checkAvailableQuantity(
-        tx,
-        allocation.inventoryStockId,
-        quantity,
-        allocation.id,
-      );
+      const operation = quantity.gt(allocation.quantity) ? 'initiate' : 'settle';
+      assertProjectOperation(allocation.project, operation);
+      const location = allocation.inventoryStock.location;
+      const sourceProject = ownerProjectId(location);
+      if (sourceProject && sourceProject !== allocation.projectId) await assertProjectOperations(tx, [sourceProject], operation);
+      if (operation === 'initiate') {
+        assertLocationAcceptsActivity(location);
+        await this.checkAvailableQuantity(tx, allocation.inventoryStockId, quantity, allocation.id);
+      }
 
       const reservations =
         await tx.reservation.aggregate({
@@ -581,29 +524,34 @@ export class ProjectAllocationsService {
         );
       }
 
-      // Reject unauthorized deletion before
-      // checking or deleting reservation records.
+      // Retain the allocation record for history and release its balance.
       await this.authorizeAllocation(
         authenticatedUserId,
         'project_allocation.delete',
         allocation,
+        tx,
       );
+      assertProjectOperation(allocation.project, 'settle');
+      const sourceProject = ownerProjectId(allocation.inventoryStock.location);
+      if (sourceProject && sourceProject !== allocation.projectId) await assertProjectOperations(tx, [sourceProject], 'settle');
 
       const reservationCount =
         await tx.reservation.count({
           where: {
             projectAllocationId: id,
+            status: 'ACTIVE',
           },
         });
 
       if (reservationCount > 0) {
         throw new ConflictException(
-          'Cannot delete allocation with reservation history',
+          'Release active reservations before releasing the allocation',
         );
       }
 
-      return tx.projectAllocation.delete({
+      return tx.projectAllocation.update({
         where: { id },
+        data: { quantity: new Prisma.Decimal(0) },
       });
     });
   }

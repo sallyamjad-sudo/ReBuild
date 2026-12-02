@@ -23,6 +23,7 @@ describe('StockMovementsService', () => {
     warehouseId: null,
     isActive: true,
     site: {
+      status: 'ACTIVE',
       projectId: 'project-123',
       project: {
         companyId: 'company-123',
@@ -212,6 +213,7 @@ describe('StockMovementsService', () => {
 
   it('uses the authenticated user as performedById', async () => {
     const tx = {
+      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]) },
       inventoryStock: {
         findUnique: vi.fn().mockResolvedValue({
           id: stockId,
@@ -257,6 +259,7 @@ describe('StockMovementsService', () => {
       userId,
       'stock_movement.create',
       scope,
+      tx,
     );
 
     expect(
@@ -271,6 +274,7 @@ describe('StockMovementsService', () => {
 
   it('does not change stock when create permission is denied', async () => {
     const tx = {
+      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]) },
       inventoryStock: {
         findUnique: vi.fn().mockResolvedValue({
           id: stockId,
@@ -327,5 +331,22 @@ describe('StockMovementsService', () => {
     expect(
       tx.stockMovement.create,
     ).not.toHaveBeenCalled();
+  });
+  it('does not treat a stock issue on hold as settlement', async () => {
+    const updateMany = vi.fn();
+    const tx = {
+      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ON_HOLD' }]) },
+      inventoryStock: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: stockId, batchId: 'batch', locationId: location.id, location,
+          batch: { material: { isActive: true } },
+        }),
+        updateMany,
+      },
+    };
+    prismaMock.$transaction.mockImplementation(async (work: (client: typeof tx) => unknown) => work(tx));
+    await expect(service.create({ inventoryStockId: stockId, movementType: 'ISSUE', quantity: '1' }, userId))
+      .rejects.toThrow('ON_HOLD');
+    expect(updateMany).not.toHaveBeenCalled();
   });
 });

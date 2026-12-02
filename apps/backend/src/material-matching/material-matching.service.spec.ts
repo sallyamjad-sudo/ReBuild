@@ -1,3 +1,4 @@
+import type { AuthorizationService } from '../auth/authorization.service.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client.js';
@@ -54,7 +55,7 @@ describe('MaterialMatchingService', () => {
           },
         }),
       },
-      project: { findUnique: vi.fn().mockResolvedValue({ id: projectId, companyId }) },
+      project: { findUnique: vi.fn().mockResolvedValue({ id: projectId, companyId, status: 'ACTIVE' }) },
       site: { findUnique: vi.fn().mockResolvedValue({ id: siteId, projectId, status: 'ACTIVE' }) },
       inventoryStock: { findMany: vi.fn().mockResolvedValue([]) },
       projectAllocation: { findMany: vi.fn().mockResolvedValue([]) },
@@ -68,10 +69,10 @@ describe('MaterialMatchingService', () => {
     prisma = {
       $transaction: vi.fn().mockImplementation((callback: any) => callback(tx)),
     };
-    service = new MaterialMatchingService(prisma as PrismaService);
+    service = new MaterialMatchingService(prisma as PrismaService, { assertPermission: vi.fn(), grants: vi.fn().mockResolvedValue([{ companyId }]) } as unknown as AuthorizationService);
   });
 
-  const run = async () => (await service.runMatching(requestItemId)) as any;
+  const run = async () => (await service.runMatching(requestItemId, 'fixture-user')) as any;
   const proposed = (result: any) => result.matchCandidates.create.map((c: any) =>
     ({ stockId: c.inventoryStockId, qty: c.proposedQuantity.toString() }));
 
@@ -160,7 +161,7 @@ describe('MaterialMatchingService', () => {
   });
 
   it('rejects invalid UUIDs before querying Prisma', async () => {
-    await expect(service.runMatching('invalid')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.runMatching('invalid', 'fixture-user')).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 

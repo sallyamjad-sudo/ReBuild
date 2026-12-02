@@ -1,3 +1,5 @@
+import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
+import { assertLocationAcceptsActivity, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
 
 import {
   BadRequestException,
@@ -13,7 +15,6 @@ import { Prisma } from '../generated/prisma/client.js';
 
 import {
   AuthorizationService,
-  type PermissionScope,
 } from '../auth/authorization.service.js';
 
 type CreateMovementDto = {
@@ -22,20 +23,7 @@ type CreateMovementDto = {
   quantity?: string | number;
 };
 
-type MovementLocation = {
-  companyId: string;
-  siteId: string | null;
-  warehouseId: string | null;
-  site: {
-    projectId: string;
-    project: {
-      companyId: string;
-    };
-  } | null;
-  warehouse: {
-    companyId: string;
-  } | null;
-};
+type MovementLocation = Parameters<typeof inventoryLocationScope>[0];
 
 @Injectable()
 export class StockMovementsService {
@@ -54,60 +42,19 @@ export class StockMovementsService {
     return userId;
   }
 
-  private getLocationScope(
-    location: MovementLocation,
-  ): PermissionScope {
-    if (location.siteId && location.site) {
-      if (
-        location.site.project.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid inventory location company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-        projectId: location.site.projectId,
-        siteId: location.siteId,
-      };
-    }
-
-    if (
-      location.warehouseId &&
-      location.warehouse
-    ) {
-      if (
-        location.warehouse.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid warehouse company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-      };
-    }
-
-    throw new ForbiddenException(
-      'Inventory location has no valid scope',
-    );
-  }
-
   private async authorizeLocation(
     userId: string,
     permissionCode: string,
     location: MovementLocation,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    const scope = this.getLocationScope(location);
+    const scope = inventoryLocationScope(location);
 
     await this.authorization.assertPermission(
       userId,
       permissionCode,
       scope,
+      ...(tx ? [tx] as const : []),
     );
   }
 
@@ -207,18 +154,12 @@ export class StockMovementsService {
                 },
                 include: {
                   location: {
-                    include: {
-                      site: {
-                        include: {
-                          project: true,
-                        },
-                      },
-                      warehouse: true,
-                    },
+                    include: locationScopeRelations,
                   },
                   batch: {
                     include: {
                       material: true,
+                      supplier: { select: { companyId: true, status: true } },
                     },
                   },
                 },
@@ -236,6 +177,7 @@ export class StockMovementsService {
               authenticatedUserId,
               'stock_movement.create',
               stock.location,
+              tx,
             );
 
             if (
@@ -247,9 +189,13 @@ export class StockMovementsService {
               );
             }
 
-            if (
-              data.movementType === 'RECEIPT'
-            ) {
+            const receipt = data.movementType === 'RECEIPT';
+            await assertProjectOperations(tx, [ownerProjectId(stock.location)], 'initiate');
+            assertLocationAcceptsActivity(stock.location);
+            if (receipt) {
+              if (stock.batch.supplier && (stock.batch.supplier.companyId !== stock.location.companyId || stock.batch.supplier.status !== 'ACTIVE')) {
+                throw new BadRequestException('The batch supplier is unavailable for this company');
+              }
               await tx.inventoryStock.update({
                 where: {
                   id: stock.id,
@@ -288,7 +234,7 @@ export class StockMovementsService {
               }),
               tx.projectAllocation.count({
                 where: {
-                  inventoryStockId: stock.id,
+                  inventoryStockId: stock.id, quantity: { gt: 0 },
                 },
               }),
             ]);
@@ -343,10 +289,7 @@ export class StockMovementsService {
         );
       } catch (error: unknown) {
         if (
-          typeof error === 'object' &&
-          error !== null &&
-          'code' in error &&
-          error.code === 'P2034'
+          databaseCode(error, 'P2034')
         ) {
           if (attempt < 2) {
             continue;
@@ -380,24 +323,10 @@ export class StockMovementsService {
           : undefined,
         include: {
           sourceLocation: {
-            include: {
-              site: {
-                include: {
-                  project: true,
-                },
-              },
-              warehouse: true,
-            },
+            include: locationScopeRelations,
           },
           destinationLocation: {
-            include: {
-              site: {
-                include: {
-                  project: true,
-                },
-              },
-              warehouse: true,
-            },
+            include: locationScopeRelations,
           },
         },
         orderBy: {
@@ -447,24 +376,10 @@ export class StockMovementsService {
         where: { id },
         include: {
           sourceLocation: {
-            include: {
-              site: {
-                include: {
-                  project: true,
-                },
-              },
-              warehouse: true,
-            },
+            include: locationScopeRelations,
           },
           destinationLocation: {
-            include: {
-              site: {
-                include: {
-                  project: true,
-                },
-              },
-              warehouse: true,
-            },
+            include: locationScopeRelations,
           },
         },
       });

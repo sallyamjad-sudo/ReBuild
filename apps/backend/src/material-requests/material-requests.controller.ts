@@ -85,10 +85,11 @@ findAll(
   @ScopeResourceType('material-request')
   @RequirePermissions('material_requests.update')
   update(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: Parameters<MaterialRequestsService['update']>[1],
   ) {
-    return this.requestsService.update(id, body);
+    return this.requestsService.update(id, body, request.user.id);
   }
 
   @Post(':id/items')
@@ -96,10 +97,11 @@ findAll(
   @ScopeResourceType('material-request')
   @RequirePermissions('material_requests.update')
   addItem(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: Parameters<MaterialRequestsService['addItem']>[1],
   ) {
-    return this.requestsService.addItem(id, body);
+    return this.requestsService.addItem(id, body, request.user.id);
   }
 
   @Patch(':id/items/:itemId')
@@ -107,6 +109,7 @@ findAll(
   @ScopeResourceType('material-request')
   @RequirePermissions('material_requests.update')
   updateItem(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Param('itemId', ParseUUIDPipe) itemId: string,
     @Body() body: Parameters<MaterialRequestsService['updateItem']>[2],
@@ -115,6 +118,7 @@ findAll(
       id,
       itemId,
       body,
+      request.user.id,
     );
   }
 
@@ -123,13 +127,11 @@ findAll(
   @ScopeResourceType('material-request')
   @RequirePermissions('material_requests.update')
   removeItem(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Param('itemId', ParseUUIDPipe) itemId: string,
   ) {
-    return this.requestsService.removeItem(
-      id,
-      itemId,
-    );
+    return this.requestsService.removeItem(id, itemId, request.user.id);
   }
 
   @Post(':id/submit')
@@ -137,8 +139,17 @@ findAll(
   @ScopeResourceType('material-request')
   @RequirePermissions('material_requests.submit')
   submit(
+    @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.requestsService.submit(id);
+    return this.requestsService.submit(id, request.user.id);
+  }
+
+  @Post(':id/cancel')
+  @UseGuards(AuthorizationScopeGuard, PermissionsGuard)
+  @ScopeResourceType('material-request')
+  @RequirePermissions('material_requests.cancel')
+  cancel(@Param('id', ParseUUIDPipe) id: string, @Req() request: AuthenticatedRequest) {
+    return this.requestsService.cancel(id, request.user.id);
   }
 }
