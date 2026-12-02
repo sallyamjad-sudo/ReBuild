@@ -1,9 +1,13 @@
+
 import { Module } from '@nestjs/common';
+
 import { InventoryLocationsController } from './inventory-locations.controller.js';
 import { InventoryLocationsService } from './inventory-locations.service.js';
+import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
+  imports: [AuthModule],
   controllers: [InventoryLocationsController],
-  providers: [InventoryLocationsService]
+  providers: [InventoryLocationsService],
 })
 export class InventoryLocationsModule {}

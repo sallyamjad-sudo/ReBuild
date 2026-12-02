@@ -17,6 +17,7 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  // Material Requests permissions
   {
     code: 'material_requests.read',
     resource: 'material_requests',
@@ -41,6 +42,8 @@ const permissions = [
     action: 'submit',
     description: 'Submit material requests',
   },
+
+  // Material Matching permissions
   {
     code: 'material_matching.read',
     resource: 'material_matching',
@@ -59,6 +62,106 @@ const permissions = [
     action: 'confirm',
     description: 'Confirm material matches and create reservations',
   },
+
+  // Inventory Stock permissions
+  {
+    code: 'inventory_stock.read',
+    resource: 'inventory_stock',
+    action: 'read',
+    description: 'View authorized inventory stock',
+  },
+  {
+    code: 'inventory_stock.create',
+    resource: 'inventory_stock',
+    action: 'create',
+    description: 'Create inventory stock records',
+  },
+
+  // Inventory Locations permissions
+  {
+    code: 'inventory_location.read',
+    resource: 'inventory_location',
+    action: 'read',
+    description: 'View authorized inventory locations',
+  },
+  {
+    code: 'inventory_location.create',
+    resource: 'inventory_location',
+    action: 'create',
+    description: 'Create inventory locations',
+  },
+  {
+    code: 'inventory_location.update',
+    resource: 'inventory_location',
+    action: 'update',
+    description: 'Update inventory locations',
+  },
+  {
+    code: 'inventory_location.delete',
+    resource: 'inventory_location',
+    action: 'delete',
+    description: 'Delete inventory locations',
+  },
+
+  // Stock Movements permissions
+  {
+    code: 'stock_movement.read',
+    resource: 'stock_movement',
+    action: 'read',
+    description: 'View authorized stock movements',
+  },
+  {
+    code: 'stock_movement.create',
+    resource: 'stock_movement',
+    action: 'create',
+    description: 'Create authorized stock movements',
+  },
+
+  // Reservations permissions
+  {
+    code: 'reservation.read',
+    resource: 'reservation',
+    action: 'read',
+    description: 'View authorized reservations',
+  },
+  {
+    code: 'reservation.create',
+    resource: 'reservation',
+    action: 'create',
+    description: 'Create authorized reservations',
+  },
+  {
+    code: 'reservation.close',
+    resource: 'reservation',
+    action: 'close',
+    description: 'Release or cancel authorized reservations',
+  },
+
+  // Project Allocations permissions
+  {
+    code: 'project_allocation.read',
+    resource: 'project_allocation',
+    action: 'read',
+    description: 'View authorized project allocations',
+  },
+  {
+    code: 'project_allocation.create',
+    resource: 'project_allocation',
+    action: 'create',
+    description: 'Create authorized project allocations',
+  },
+  {
+    code: 'project_allocation.update',
+    resource: 'project_allocation',
+    action: 'update',
+    description: 'Update authorized project allocations',
+  },
+  {
+    code: 'project_allocation.delete',
+    resource: 'project_allocation',
+    action: 'delete',
+    description: 'Delete authorized project allocations',
+  },
 ];
 
 async function main() {
@@ -73,7 +176,6 @@ async function main() {
         resource: permission.resource,
         action: permission.action,
         description: permission.description,
-        isActive: true,
       },
       create: {
         id: randomUUID(),

@@ -17,6 +17,8 @@ import { AuthorizationScopeGuard } from './guards/authorization-scope.guard.js';
 
 import { AuthorizationScopeService } from './scopes/authorization-scope.service.js';
 
+import { AuthorizationService } from './authorization.service.js';
+
 import { IS_PUBLIC_KEY } from './permissions/public.decorator.js';
 
 @Module({
@@ -40,6 +42,7 @@ import { IS_PUBLIC_KEY } from './permissions/public.decorator.js';
     AuthorizationScopeGuard,
     PermissionsGuard,
     AuthorizationScopeService,
+    AuthorizationService,
 
     {
       provide: APP_GUARD,
@@ -75,6 +78,7 @@ import { IS_PUBLIC_KEY } from './permissions/public.decorator.js';
     AuthorizationScopeGuard,
     PermissionsGuard,
     AuthorizationScopeService,
+    AuthorizationService,
   ],
 })
 export class AuthModule {}
