@@ -22,6 +22,7 @@ enum CompanyStatus {
 
 // 1. Company
 model Company {
+  stockAdjustmentRequests StockAdjustmentRequest[]
   ownedMaterialBatches MaterialBatch[]
   id        String        @id @default(uuid()) @db.Uuid
   name      String        @db.VarChar(200)
@@ -150,6 +151,7 @@ model Warehouse {
 
 // 5. InventoryLocation
 model InventoryLocation {
+  stockAdjustmentRequests StockAdjustmentRequest[]
   stockThresholds InventoryStockThreshold[]
   id          String   @id @default(uuid()) @db.Uuid
   companyId   String   @db.Uuid
@@ -306,6 +308,7 @@ model InventoryStockThreshold {
 
 // 12. InventoryStock
 model InventoryStock {
+  stockAdjustmentRequests StockAdjustmentRequest[]
   balanceRevision BigInt @default(0)
   id                  String   @id @default(uuid()) @db.Uuid
   batchId             String   @db.Uuid
@@ -342,6 +345,8 @@ enum StockMovementType {
 
 // 13. StockMovement
 model StockMovement {
+  stockAdjustmentRequest StockAdjustmentRequest? @relation(fields: [stockAdjustmentRequestId], references: [id], onDelete: Restrict)
+  stockAdjustmentRequestId String? @db.Uuid
   requestKey String? @db.Uuid
   requestFingerprint String? @db.VarChar(64)
   reason String? @db.Text
@@ -367,6 +372,7 @@ model StockMovement {
   @@index([performedById])
   @@unique([performedById, requestKey])
   @@index([createdAt, id])
+  @@index([stockAdjustmentRequestId])
 }
 
 // 14. ProjectAllocation
@@ -618,11 +624,13 @@ enum ApprovalWorkflowOperationType {
 
 // 22. ApprovalWorkflow
 model ApprovalWorkflow {
+  versionGroupId String? @db.Uuid
+  version Int @default(1)
   id            String                        @id @default(uuid()) @db.Uuid
   companyId     String                        @db.Uuid
   name          String                        @db.VarChar(200)
   operationType ApprovalWorkflowOperationType
-  isActive      Boolean                       @default(true)
+  isActive      Boolean                       @default(false)
   createdAt     DateTime                      @default(now())
   updatedAt     DateTime                      @updatedAt
 
@@ -631,6 +639,7 @@ model ApprovalWorkflow {
   approvalRequests ApprovalRequest[] @relation("ApprovalRequest_workflowId")
 
   @@index([companyId])
+  @@unique([versionGroupId, version])
 }
 
 // 23. ApprovalStep
@@ -671,6 +680,13 @@ enum ApprovalRequestStatus {
 
 // 24. ApprovalRequest
 model ApprovalRequest {
+  engineManaged Boolean @default(false)
+  executionStatus ApprovalExecutionStatus?
+  executedAt DateTime?
+  failureReason String? @db.VarChar(1000)
+  resolutionReason String? @db.Text
+  resolvedById String? @db.Uuid
+  stockAdjustment StockAdjustmentRequest?
   id               String                       @id @default(uuid()) @db.Uuid
   workflowId       String                       @db.Uuid
   requestedById    String                       @db.Uuid
@@ -690,6 +706,54 @@ model ApprovalRequest {
 
   @@index([workflowId])
   @@index([requestedById])
+  @@index([operationType, operationId])
+  @@index([status, requestedAt, id])
+}
+
+enum ApprovalExecutionStatus {
+  PENDING
+  EXECUTED
+  BLOCKED
+  ABANDONED
+}
+
+enum StockAdjustmentKind {
+  DIRECT
+  RECONCILIATION
+}
+
+model StockAdjustmentRequest {
+  id String @id @default(uuid()) @db.Uuid
+  companyId String @db.Uuid
+  inventoryStockId String @db.Uuid
+  locationId String @db.Uuid
+  requestedById String @db.Uuid
+  kind StockAdjustmentKind
+  inspectionId String? @db.Uuid
+  approvalRequestId String @unique @db.Uuid
+  quantity Decimal? @db.Decimal(18, 3)
+  condition String? @db.VarChar(16)
+  subtract Boolean?
+  reason String @db.Text
+  expectedRevision BigInt
+  originalBalances Json @db.JsonB
+  targetBalances Json @db.JsonB
+  requestKey String @db.Uuid
+  requestFingerprint String @db.VarChar(64)
+  isOpen Boolean @default(true)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  inventoryStock InventoryStock @relation(fields: [inventoryStockId], references: [id], onDelete: Restrict)
+  location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  requestedBy User @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  inspection InventoryInspection? @relation(fields: [inspectionId], references: [id], onDelete: Restrict)
+  movements StockMovement[]
+
+  @@unique([requestedById, requestKey])
+  @@index([companyId, locationId, isOpen])
+  @@index([inventoryStockId])
+  @@index([inspectionId])
 }
 
 enum ApprovalDecisionDecision {
@@ -725,10 +789,14 @@ enum ApprovalStepInstanceStatus {
   APPROVED
   REJECTED
   SKIPPED
+  CANCELLED
 }
 
 // 26. ApprovalStepInstance
 model ApprovalStepInstance {
+  permissionCode String? @db.VarChar(150)
+  resolutionReason String? @db.Text
+  resolvedById String? @db.Uuid
   id                String                     @id @default(uuid()) @db.Uuid
   approvalRequestId String                     @db.Uuid
   approvalStepId    String                     @db.Uuid
@@ -974,6 +1042,9 @@ enum InventoryInspectionStatus {
 
 // 33. InventoryInspection
 model InventoryInspection {
+  reviewRequestKey String? @db.Uuid
+  reviewFingerprint String? @db.VarChar(64)
+  stockAdjustmentRequests StockAdjustmentRequest[]
   stockRevision BigInt?
   recordedConditions Json? @db.JsonB
   observedConditions Json? @db.JsonB
@@ -998,6 +1069,7 @@ model InventoryInspection {
   @@index([inventoryStockId])
   @@index([inspectedById])
   @@index([reviewedById])
+  @@unique([reviewedById, reviewRequestKey])
 }
 
 // ==========================================
@@ -1012,6 +1084,7 @@ enum UserStatus {
 
 // 34. User
 model User {
+  stockAdjustmentRequests StockAdjustmentRequest[]
   reviewedInventoryInspections InventoryInspection[] @relation("InventoryInspection_reviewedById")
   id              String     @id @default(uuid()) @db.Uuid
   email           String     @unique @db.VarChar(255)

@@ -713,16 +713,19 @@ Defines an approval workflow for a specific business operation.
 | companyId | UUID | NOT NULL, FK -> Company.id |
 | name | VARCHAR(200) | NOT NULL |
 | operationType | ENUM | TRANSFER, PROCUREMENT, STOCK_ADJUSTMENT, DAMAGE_DISPOSAL, PROJECT_REALLOCATION |
-| isActive | BOOLEAN | DEFAULT true |
+| isActive | BOOLEAN | DEFAULT false |
+| versionGroupId | UUID | NULL for legacy definitions |
+| version | INTEGER | DEFAULT 1, unique within a non-null version group |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
 
 Constraints:
 - Each workflow belongs to one Company.
-- A workflow must have at least one active step before activation.
+- A workflow must have at least one required step with contiguous ordering and valid active approval permissions before activation.
 - Workflows must apply only to authorized company operations.
 - Workflow changes must not modify existing approval instances.
-- Active workflow selection must be deterministic.
+- A partial unique index allows at most one active version per company and operation type.
+- Saving a definition creates a new version. Each version's name and steps remain immutable.
 
 Relationships:
 - One Company has many ApprovalWorkflows.
@@ -770,15 +773,19 @@ Represents an approval instance for a business operation.
 | currentStepOrder | INTEGER | NULL |
 | requestedAt | TIMESTAMP | NOT NULL |
 | completedAt | TIMESTAMP | NULL |
+| engineManaged | BOOLEAN | DEFAULT false for legacy requests |
+| executionStatus | ENUM | NULL for legacy requests. PENDING, EXECUTED, BLOCKED, ABANDONED |
+| executedAt | TIMESTAMP | NULL until successful execution |
+| failureReason | VARCHAR(1000) | NULL or a safe deterministic validation message |
+| resolutionReason | TEXT | NULL or terminal rejection/cancellation reason |
+| resolvedById | UUID | NULL or actor who resolved the request |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
 
 Integrity decision:
-- operationType + operationId is a polymorphic reference, not a native FK.
-- The service must validate existence, ownership, type, and current
-  operation revision in the same transaction before approval creation.
-- A typed operation-link table or explicit nullable foreign keys may
-  replace this reference in the physical Prisma design.
+- `operationType + operationId` is indexed for operation lookup and unique for engine-managed requests.
+- Stock adjustments additionally have a unique foreign key from the durable operation to the request.
+- A trusted domain service validates operation existence, ownership, type, and revision in the submission transaction.
 
 Constraints:
 - The operation must exist and belong to the same Company.
@@ -786,8 +793,7 @@ Constraints:
 - Requests must follow their configured approval steps.
 - Rejected requests cannot proceed to execution.
 - Only authorized users can approve or reject.
-- The requester cannot approve their own request
-  unless explicitly permitted by company policy.
+- Requesters cannot decide their own requests.
 - Approval history must remain immutable.
 - Approval transitions must be transaction-safe.
 
@@ -807,25 +813,23 @@ Records an approval or rejection made by an authorized user.
 | id | UUID | PK |
 | approvalRequestId | UUID | NOT NULL, FK -> ApprovalRequest.id |
 | approvalStepId | UUID | NOT NULL, FK -> ApprovalStep.id |
+| approvalStepInstanceId | UUID | NOT NULL, FK -> ApprovalStepInstance.id |
 | decidedById | UUID | NOT NULL, FK -> User.id |
 | decision | ENUM | APPROVED, REJECTED |
 | comment | TEXT | NULL |
 | decidedAt | TIMESTAMP | NOT NULL |
 
 Execution identity:
-- Decisions should reference the exact ApprovalStepInstance in the
-  physical model (not only the reusable ApprovalStep template).
-- Step permissions, approval thresholds and workflow version must be
-  snapshotted so later workflow edits do not change pending approvals.
+- Decisions reference the exact ApprovalStepInstance.
+- The immutable workflow version and step instance retain the submitted authority and threshold.
 
 Constraints:
 - The user must have the required permission.
 - A user cannot cast duplicate decisions for the
   same step and approval request.
-- UNIQUE(approvalRequestId, approvalStepId, decidedById).
+- UNIQUE(approvalStepInstanceId, decidedById).
 - Decisions must belong to the active workflow step.
-- Rejected decisions must follow the configured
-  rejection policy.
+- A rejection requires a reason and terminates the request.
 - Decisions are append-only audit records.
 - Approval counts must be calculated from valid decisions.
 
@@ -846,7 +850,10 @@ within a particular ApprovalRequest.
 | approvalStepId | UUID | NOT NULL, FK -> ApprovalStep.id |
 | stepOrder | INTEGER | NOT NULL |
 | requiredApprovals | INTEGER | NOT NULL |
-| status | ENUM | WAITING, ACTIVE, APPROVED, REJECTED, SKIPPED |
+| status | ENUM | WAITING, ACTIVE, APPROVED, REJECTED, SKIPPED, CANCELLED |
+| permissionCode | VARCHAR(150) | Submission-time authority code. NULL for legacy records |
+| resolutionReason | TEXT | NULL or explicit skip / termination reason |
+| resolvedById | UUID | NULL or actor who resolved the stage |
 | activatedAt | TIMESTAMP | NULL |
 | completedAt | TIMESTAMP | NULL |
 
@@ -859,6 +866,7 @@ Constraints:
 - A step becomes APPROVED only after receiving
   the required number of valid approvals.
 - Future steps remain WAITING until activated.
+- An authorized actor can explicitly skip an optional active step with a reason.
 - Step transitions must be transaction-safe.
 - Decisions must correspond to the correct
   ApprovalStepInstance.
@@ -868,83 +876,42 @@ Relationships:
 - Each ApprovalStepInstance references one ApprovalStep.
 - Each instance represents one step in an approval execution.
 
-## Approval Workflow Example
+## StockAdjustmentRequest
 
-Operation: Inter-project Material Transfer
+Holds a verified inventory adjustment while approval is pending. Successful execution links actual movements through `StockMovement.stockAdjustmentRequestId`. The linked ApprovalRequest stores execution status, timestamp, and any safe failure reason.
 
-Step 1:
-- Site Manager submits the transfer request.
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK and the managed request's operationId |
+| companyId, inventoryStockId, locationId, requestedById | UUID | Required foreign keys |
+| approvalRequestId | UUID | Required unique FK to ApprovalRequest.id |
+| kind | ENUM | DIRECT or RECONCILIATION |
+| inspectionId | UUID | FK to InventoryInspection.id. Required for reconciliation |
+| quantity | DECIMAL(18,3) | Required and positive for direct adjustments |
+| condition, subtract | VARCHAR(16), BOOLEAN | Required for direct adjustments. Condition is usable, quarantined, or damaged |
+| reason | TEXT | Required |
+| expectedRevision | BIGINT | Nonnegative inventory balance revision. Serialized as a string |
+| originalBalances, targetBalances | JSONB | Exact decimal strings by condition |
+| requestKey, requestFingerprint | UUID, VARCHAR(64) | Unique per actor and key. Fingerprint represents normalized input |
+| isOpen | BOOLEAN | Partial unique index allows one open reconciliation per inspection |
 
-Step 2:
-- Authorized Project Manager approves the release
-  of materials from the source project.
+Linked movements allow one row per adjusted condition. InventoryInspection records `reviewRequestKey` and `reviewFingerprint` for completed reconciliation retries. Approval submission and execution use Serializable transactions and atomic audits. Company/project closure resolves both durable stock adjustments and legacy movement-linked approvals. The workspace currently executes stock adjustments and reconciliations. Future operation adapters must validate all affected scopes and bind their durable operation before enabling enforcement. [Dynamic approval workflow](../features/dynamic-approval-workflow.md)
 
-Step 3:
-- Authorized destination Project Manager confirms
-  acceptance when company policy requires it.
+## Future integration guidance
 
-Step 4:
-- Inventory Manager verifies stock availability
-  and authorizes dispatch.
+### Inter-project material transfer example
 
-Step 5:
-- Transfer becomes eligible for execution after
-  all mandatory approvals are completed.
+1. A site manager submits the transfer request.
+2. An authorized project manager approves the release of materials from the source project.
+3. An authorized destination project manager confirms acceptance when company policy requires it.
+4. An inventory manager verifies stock availability and authorizes dispatch.
+5. The transfer becomes eligible for execution after the required approvals are complete. Dispatch is a separate domain action that revalidates stock availability.
 
-Important:
-- The number and order of approval steps are configurable.
-- Users may have multiple roles.
-- Authorization is determined by permissions and scope.
-- Approval does not automatically dispatch materials.
-- Stock availability must be revalidated before dispatch.
+The number and order of steps are configurable. Approvers may hold multiple roles, and eligibility depends on their permissions in the verified scopes. A future transfer adapter should verify both source and destination in the same transaction and explicitly model the handoff between approvers before enabling enforcement.
 
-## Design Notes — Part 4
+### Procurement approval
 
-1. ApprovalWorkflow defines reusable approval rules.
-
-2. ApprovalStep defines the configured sequence.
-
-3. ApprovalRequest represents a specific approval process.
-
-4. ApprovalStepInstance preserves the execution state
-   and required approval count for each request.
-
-5. ApprovalDecision records individual user decisions.
-
-6. Approval rules must support company-specific
-   configurations and scoped permissions.
-
-7. Approved operations may proceed only when all
-   mandatory steps are satisfied.
-
-8. Approval requests must preserve their original
-   workflow configuration, even if the workflow
-   is modified later.
-
-9. Approval requests and decisions require complete
-   audit logging.
-
-10. Cross-project transfers require the applicable
-    authorized approval process.
-
-11. Procurement approval integration belongs to
-    the shared API contract with Jana's module.
-
-12. Dynamic operationId references require explicit
-    application validation or a dedicated relational
-    linking strategy before implementation.
-
-13. The final schema must define workflow versioning,
-    rejection policies, and approval invalidation
-    after material changes to the underlying operation.
-
-14. ApprovalDecision may require a direct
-    ApprovalStepInstance reference to enforce
-    execution-specific consistency.
-
-15. This section is a logical design draft,
-    not an executable Prisma schema.
-
+Procurement approval belongs to the shared API contract with Jana's procurement module. The future adapter should verify company and project ownership from the purchasing record, link the pending operation to its approval request, and revalidate the purchasing rules before execution. [Future operation integrations](../features/dynamic-approval-workflow.md#future-operation-integrations)
 
 ---
 

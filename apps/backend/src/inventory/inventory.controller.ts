@@ -105,6 +105,6 @@ export class InventoryController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: unknown,
   ) {
-    return this.control.review(req.user.id, id, body);
+    return this.control.review(req.user.id, id.toLowerCase(), body);
   }
 }

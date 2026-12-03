@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { approvalLink } from '../Approvals/approval-outcome'
 import { query } from '../Projects/api'
 import { Dialog, Empty, Failure, Pager, Pending } from '../Projects/components'
 import { useQuery } from '../Projects/project-hooks'
@@ -386,14 +387,18 @@ function StockDetails(
     keepDataOnRefresh: true,
   })
   const [mode, setMode] = useState('')
-  const form = useInventoryForm(access, (message) => {
-    change(message)
+  const form = useInventoryForm(access, (message, approvalId) => {
+    change(message, approvalId)
     setMode('')
   })
   const stock = result?.data
   const capabilities =
     context.locations.find((local) => local.id === stock?.location.id)
       ?.capabilities ?? []
+  function openMode(next: string) {
+    props.clearNotice()
+    setMode(next)
+  }
   return (
     <Dialog
       title={stock ? stock.batch.material.name : 'Stock details'}
@@ -461,30 +466,44 @@ function StockDetails(
               ))}
             </Table>
           )}
+          {!!stock.pendingAdjustments?.length && (
+            <div>
+              <h3>Your pending adjustments</h3>
+              <ul>
+                {stock.pendingAdjustments.map(({ approvalRequestId, approvalRequest }) => (
+                  <li key={approvalRequestId}>
+                    <a href={approvalLink(approvalRequestId)}>
+                      Adjustment requested {displayTime(approvalRequest.requestedAt)}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="inv-actions">
             {stock.active && capabilities.includes(permissions.move) && (
               <>
-                <button type="button" onClick={() => setMode('RECEIPT')}>
+                <button type="button" onClick={() => openMode('RECEIPT')}>
                   Receive
                 </button>
                 {stock.expiration !== 'expired' &&
                   stock.availableQuantity !== '0' &&
                   stock.allocatedQuantity === '0' &&
                   stock.reservedQuantity === '0' && (
-                    <button type="button" onClick={() => setMode('ISSUE')}>
+                    <button type="button" onClick={() => openMode('ISSUE')}>
                       Issue
                     </button>
                   )}
               </>
             )}
             {stock.active && capabilities.includes(permissions.adjust) && (
-              <button type="button" onClick={() => setMode('ADJUSTMENT')}>
+              <button type="button" onClick={() => openMode('ADJUSTMENT')}>
                 Adjust
               </button>
             )}
             {stock.location.active &&
               capabilities.includes(permissions.count) && (
-                <button type="button" onClick={() => setMode('COUNT')}>
+                <button type="button" onClick={() => openMode('COUNT')}>
                   Record count
                 </button>
               )}
@@ -548,6 +567,7 @@ function StockDetails(
                   mode === 'COUNT'
                     ? 'Physical count recorded.'
                     : 'Movement recorded and balances refreshed.',
+                  mode === 'ADJUSTMENT' ? 'Adjustment' : undefined,
                 )
               }
             >

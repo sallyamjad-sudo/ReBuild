@@ -304,13 +304,34 @@ export class InventoryReadService {
   }
 
   detail(actor: string, id: string) {
-    return this.read(actor, {}, async ({ tx, location, now }) => {
+    return this.read(actor, {}, async ({ tx, grants, location, now }) => {
       const stock = await tx.inventoryStock.findFirst({
         where: { id, location },
         include: stockPresentation,
       });
       if (!stock) throw new NotFoundException('Inventory stock not found');
-      return presentStock(stock, now);
+      const scope = inventoryLocationScope(stock.location);
+      const pendingAdjustments = grants.some(
+        (grant) =>
+          grant.code === 'inventory.adjust' && this.auth.applies(grant, scope),
+      )
+        ? await tx.stockAdjustmentRequest.findMany({
+            where: {
+              requestedById: actor,
+              inventoryStockId: id,
+              locationId: stock.locationId,
+              companyId: scope.companyId,
+              kind: 'DIRECT',
+              isOpen: true,
+            },
+            orderBy: { approvalRequest: { requestedAt: 'desc' } },
+            select: {
+              approvalRequestId: true,
+              approvalRequest: { select: { requestedAt: true } },
+            },
+          })
+        : [];
+      return { ...presentStock(stock, now), pendingAdjustments };
     });
   }
 

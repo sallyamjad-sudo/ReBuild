@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { approvalLink } from '../Approvals/approval-outcome'
 import { query } from '../Projects/api'
 import { Failure, Pending } from '../Projects/components'
 import { useQuery, type Access } from '../Projects/project-hooks'
@@ -42,6 +43,7 @@ export default function InventoryWorkspace({ access }: { access: Access }) {
   const tab = params.get('tab') || 'overview'
   const [revision, setRevision] = useState(0)
   const [message, setMessage] = useState('')
+  const [approvalId, setApprovalId] = useState<string>()
   const [scope, setScope] = useState<Scope>({
     companyId: params.get('companyId') || undefined,
     projectId: params.get('projectId') || undefined,
@@ -49,14 +51,19 @@ export default function InventoryWorkspace({ access }: { access: Access }) {
   const context = useQuery<Context>(access, '/inventory/context', revision, {
     keepDataOnRefresh: true,
   })
-  function change(message: string) {
+  function change(message: string, requestId?: string) {
     setMessage(message)
+    setApprovalId(requestId)
     setRevision((number) => number + 1)
   }
   function selectScope(next: Scope) {
     history.replaceState(null, '', inventoryLink(tab, next))
     setScope(next)
+    clearNotice()
+  }
+  function clearNotice() {
     setMessage('')
+    setApprovalId(undefined)
   }
   if (context?.error)
     return <Failure error={context.error} retry={() => change('')} />
@@ -76,6 +83,7 @@ export default function InventoryWorkspace({ access }: { access: Access }) {
     context: data,
     revision,
     change,
+    clearNotice,
   }
   const scopes = query(scope)
   return (
@@ -145,6 +153,12 @@ export default function InventoryWorkspace({ access }: { access: Access }) {
       {message && (
         <p role="status" className="inv-success">
           {message}
+          {approvalId && (
+            <>
+              {' '}
+              <a href={approvalLink(approvalId)}>View approval request</a>
+            </>
+          )}
         </p>
       )}
       <div key={tab + scopes}>

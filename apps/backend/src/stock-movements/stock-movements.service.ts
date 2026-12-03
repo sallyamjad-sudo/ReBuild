@@ -6,8 +6,19 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import {
+  assertExpectedStock,
+  assertFingerprint,
+  directAdjustmentPermissions,
+  matchesBalances,
+  previousAdjustment,
+  submitStockAdjustment,
+} from '../approvals/stock-adjustment.js';
 import { AuthorizationService } from '../auth/authorization.service.js';
-import { Prisma } from '../generated/prisma/client.js';
+import {
+  Prisma,
+  type StockAdjustmentRequest,
+} from '../generated/prisma/client.js';
 import {
   inventoryLocationScope,
   locationScopeRelations,
@@ -39,6 +50,7 @@ import {
   conditions,
   isExpired,
   quantity,
+  type Condition,
 } from '../inventory/inventory-quantities.js';
 
 export function movementScope(
@@ -91,6 +103,19 @@ const movementStock = {
   },
   location: { include: locationScopeRelations },
 } satisfies Prisma.InventoryStockInclude;
+
+type MovementStock = Prisma.InventoryStockGetPayload<{
+  include: typeof movementStock;
+}>;
+type MovementInput = {
+  type: 'RECEIPT' | 'ISSUE' | 'ADJUSTMENT';
+  amount: Prisma.Decimal;
+  condition: Condition;
+  subtract: boolean;
+  key: string;
+  fingerprint: string;
+  reason?: string | null;
+};
 
 @Injectable()
 export class StockMovementsService {
@@ -183,6 +208,7 @@ export class StockMovementsService {
           ? await tx.inventoryStock.findUnique({
               where: { id: stockId },
               include: movementStock,
+              omit: { balanceRevision: false },
             })
           : null;
         const location =
@@ -206,6 +232,21 @@ export class StockMovementsService {
           scope,
           tx,
         );
+        const pending = await previousAdjustment(tx, actor, key, fingerprint);
+        if (pending) return pending;
+        const priorReview = await tx.inventoryInspection.findUnique({
+          where: {
+            reviewedById_reviewRequestKey: {
+              reviewedById: actor,
+              reviewRequestKey: key,
+            },
+          },
+          select: { id: true },
+        });
+        if (priorReview)
+          throw new ConflictException(
+            'This request key was used for a different operation',
+          );
         const previous = await tx.stockMovement.findUnique({
           where: {
             performedById_requestKey: { performedById: actor, requestKey: key },
@@ -214,10 +255,7 @@ export class StockMovementsService {
         });
         if (previous) {
           const { requestFingerprint, ...movement } = previous;
-          if (requestFingerprint !== fingerprint)
-            throw new ConflictException(
-              'This request key was used for a different operation',
-            );
+          assertFingerprint(requestFingerprint, fingerprint);
           return movement;
         }
         const projectId = ownerProjectId(location);
@@ -235,86 +273,45 @@ export class StockMovementsService {
           stock = await tx.inventoryStock.create({
             data: { batchId, locationId: location.id },
             include: movementStock,
+            omit: { balanceRevision: false },
           });
         }
         if (!stock) throw new NotFoundException('Inventory stock not found');
-        const batch = stock.batch;
-        if (
-          (batch.ownerCompanyId && batch.ownerCompanyId !== location.companyId) ||
-          (batch.supplier && batch.supplier.companyId !== location.companyId)
-        ) throw new ConflictException('Batch is unavailable for this location');
-        if (
-          !batch.isActive ||
-          !batch.material.isActive ||
-          !batch.material.category.isActive
-        )
-          throw new ConflictException(
-            'Inventory batch, material, or category is inactive',
-          );
-        if (type === 'RECEIPT' && !opening)
-          await assertBatchCanEnterCompany(tx, batch, location.companyId);
-        if (
-          isExpired(batch.expiresAt) &&
-          (type === 'ISSUE' || (!subtract && condition === 'usable'))
-        )
-          throw new ConflictException(
-            'Expired batch cannot be issued or added as usable stock',
-          );
-        if (
-          type === 'ISSUE' &&
-          (stock.reservations.length ||
-            stock.projectAllocations.some(({ quantity }) => quantity.gt(0)))
-        )
-          throw new ConflictException(
-            'Stock has reservations or allocations; use the dedicated fulfillment workflow',
-          );
-        const field = `${condition}Quantity` as const;
-        const balance = { ...balanceJson(stock) };
-        const nextQuantity = stock[field].plus(
-          subtract ? amount.negated() : amount,
-        );
-        assertBalanceFits(nextQuantity);
-        if (type === 'ADJUSTMENT')
-          assertAdjustmentAllowed(stock, { ...stock, [field]: nextQuantity });
-        else if (availability(stock).issues.length)
-          throw new ConflictException(
-            'Review inconsistent stock before recording a movement',
-          );
-
-        await tx.inventoryStock.update({
-          where: { id: stock.id },
-          data: { [field]: nextQuantity },
-        });
-        const movement = await tx.stockMovement.create({
-          data: {
-            batchId: stock.batchId,
-            sourceLocationId: subtract ? location.id : null,
-            destinationLocationId: subtract ? null : location.id,
-            movementType: type,
-            quantity: amount,
-            performedById: actor,
-            reason,
+        const prepared = await this.prepareMovement(
+          tx,
+          stock,
+          actor,
+          {
+            type,
+            amount,
             condition,
-            requestKey: key,
-            requestFingerprint: fingerprint,
-            referenceId: stock.id,
+            subtract,
+            key,
+            fingerprint,
+            reason,
           },
-          select: movementFields,
-        });
-        await auditProject(tx, {
-          companyId: location.companyId,
-          projectId,
-          actorUserId: actor,
-          entityId: movement.id,
-          entityType: 'StockMovement',
-          action: `STOCK_${type}`,
-          before: { balances: balance },
-          after: {
-            ...movement,
-            balances: { ...balance, [field]: nextQuantity.toString() },
-          },
-        });
-        return movement;
+          { opening },
+        );
+        if (type === 'ADJUSTMENT') {
+          const request = await submitStockAdjustment(
+            tx,
+            actor,
+            scope,
+            stock,
+            prepared.target,
+            {
+              kind: 'DIRECT',
+              quantity: amount,
+              condition,
+              subtract,
+              reason: requiredText(reason, 'reason', 1000),
+              requestKey: key,
+              requestFingerprint: fingerprint,
+            },
+          );
+          if (request) return request;
+        }
+        return prepared.write();
       });
 
     try {
@@ -332,6 +329,145 @@ export class StockMovementsService {
         throw retryError;
       }
     }
+  }
+
+  async prepareApprovedAdjustment(
+    tx: Prisma.TransactionClient,
+    operation: StockAdjustmentRequest,
+  ) {
+    const stock = await tx.inventoryStock.findUnique({
+      where: { id: operation.inventoryStockId },
+      include: movementStock,
+      omit: { balanceRevision: false },
+    });
+    if (!stock || operation.kind !== 'DIRECT' || operation.subtract === null)
+      throw new ConflictException(
+        'The stored adjustment is no longer available.',
+      );
+    const scope = inventoryLocationScope(stock.location);
+    await this.authorization.assertPermissions(
+      operation.requestedById,
+      directAdjustmentPermissions,
+      scope,
+      tx,
+    );
+    await assertProjectOperations(tx, [scope.projectId], 'initiate');
+    assertLocationAcceptsActivity(stock.location);
+    assertExpectedStock(operation, stock, scope);
+    const prepared = await this.prepareMovement(
+      tx,
+      stock,
+      operation.requestedById,
+      {
+        type: 'ADJUSTMENT',
+        amount: quantity(operation.quantity?.toString()),
+        condition: choice(operation.condition, 'condition', conditions),
+        subtract: operation.subtract,
+        key: operation.requestKey,
+        fingerprint: operation.requestFingerprint,
+        reason: operation.reason,
+      },
+      { stockAdjustmentRequestId: operation.id },
+    );
+    if (!matchesBalances(operation.targetBalances, prepared.target))
+      throw new ConflictException(
+        'The adjustment no longer matches the submitted balances.',
+      );
+    return async () => ({ movementIds: [(await prepared.write()).id] });
+  }
+
+  private async prepareMovement(
+    tx: Prisma.TransactionClient,
+    stock: MovementStock,
+    actor: string,
+    input: MovementInput,
+    {
+      opening,
+      stockAdjustmentRequestId,
+    }: { opening?: boolean; stockAdjustmentRequestId?: string },
+  ) {
+    const { type, amount, condition, subtract, key, fingerprint, reason } =
+      input;
+    const { batch, location } = stock;
+    if (
+      (batch.ownerCompanyId && batch.ownerCompanyId !== location.companyId) ||
+      (batch.supplier && batch.supplier.companyId !== location.companyId)
+    )
+      throw new ConflictException('Batch is unavailable for this location');
+    if (
+      !batch.isActive ||
+      !batch.material.isActive ||
+      !batch.material.category.isActive
+    )
+      throw new ConflictException(
+        'Inventory batch, material, or category is inactive',
+      );
+    if (type === 'RECEIPT' && !opening)
+      await assertBatchCanEnterCompany(tx, batch, location.companyId);
+    if (
+      isExpired(batch.expiresAt) &&
+      (type === 'ISSUE' || (!subtract && condition === 'usable'))
+    )
+      throw new ConflictException(
+        'Expired batch cannot be issued or added as usable stock',
+      );
+    if (
+      type === 'ISSUE' &&
+      (stock.reservations.length ||
+        stock.projectAllocations.some(({ quantity }) => quantity.gt(0)))
+    )
+      throw new ConflictException(
+        'Stock has reservations or allocations; use the dedicated fulfillment workflow',
+      );
+    const field = `${condition}Quantity` as const;
+    const nextQuantity = stock[field].plus(
+      subtract ? amount.negated() : amount,
+    );
+    assertBalanceFits(nextQuantity);
+    const target = { ...stock, [field]: nextQuantity };
+    if (type === 'ADJUSTMENT') assertAdjustmentAllowed(stock, target);
+    else if (availability(stock).issues.length)
+      throw new ConflictException(
+        'Review inconsistent stock before recording a movement',
+      );
+
+    return {
+      target,
+      write: async () => {
+        await tx.inventoryStock.update({
+          where: { id: stock.id },
+          data: { [field]: nextQuantity },
+        });
+        const movement = await tx.stockMovement.create({
+          data: {
+            batchId: stock.batchId,
+            sourceLocationId: subtract ? location.id : null,
+            destinationLocationId: subtract ? null : location.id,
+            movementType: type,
+            quantity: amount,
+            performedById: actor,
+            reason,
+            condition,
+            requestKey: key,
+            requestFingerprint: fingerprint,
+            referenceId: stock.id,
+            stockAdjustmentRequestId,
+          },
+          select: movementFields,
+        });
+        await auditProject(tx, {
+          companyId: location.companyId,
+          projectId: ownerProjectId(location),
+          actorUserId: actor,
+          entityId: movement.id,
+          entityType: 'StockMovement',
+          action: `STOCK_${type}`,
+          before: { balances: balanceJson(stock) },
+          after: { ...movement, balances: balanceJson(target) },
+        });
+        return movement;
+      },
+    };
   }
 
   async findAll(batchId?: string, userId?: string) {
