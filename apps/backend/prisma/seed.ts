@@ -17,6 +17,19 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  // Surplus, Shortage & Demand permissions
+  {
+    code: 'surplus_shortage.read',
+    resource: 'surplus_shortage',
+    action: 'read',
+    description: 'View surplus and shortage assessments',
+  },
+  {
+    code: 'surplus_shortage.create',
+    resource: 'surplus_shortage',
+    action: 'create',
+    description: 'Create surplus and shortage assessments',
+  },
   // Material Requests permissions
   {
     code: 'material_requests.read',

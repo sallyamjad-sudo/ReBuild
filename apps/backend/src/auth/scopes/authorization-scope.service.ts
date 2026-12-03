@@ -102,4 +102,71 @@ export class AuthorizationScopeService {
       matchResult.requestItem.requestId,
     );
   }
+
+async resolveInventoryLocation(
+  locationId: string,
+): Promise<AuthorizationScope> {
+  const location = await this.prisma.inventoryLocation.findUnique({
+    where: { id: locationId },
+    include: {
+      site: {
+        include: {
+          project: true,
+        },
+      },
+      warehouse: {
+        include: {
+          project: true,
+        },
+      },
+    },
+  });
+
+  if (!location || !location.isActive) {
+    throw new NotFoundException(
+      'Inventory location not found or inactive',
+    );
+  }
+
+  if (location.site) {
+    if (
+      location.site.project.companyId !== location.companyId
+    ) {
+      throw new ForbiddenException(
+        'Invalid inventory location scope',
+      );
+    }
+
+    return {
+      companyId: location.companyId,
+      projectId: location.site.projectId,
+      siteId: location.siteId!,
+    };
+  }
+
+  if (location.warehouse) {
+    if (
+      !location.warehouse.isActive ||
+      location.warehouse.companyId !== location.companyId ||
+      (location.warehouse.project &&
+        location.warehouse.project.companyId !== location.companyId)
+    ) {
+      throw new ForbiddenException(
+        'Invalid warehouse scope',
+      );
+    }
+
+    return {
+      companyId: location.companyId,
+      ...(location.warehouse.projectId
+        ? { projectId: location.warehouse.projectId }
+        : {}),
+    };
+  }
+
+  throw new ForbiddenException(
+    'Inventory location has no valid scope',
+  );
+}
+
 }
