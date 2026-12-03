@@ -4,8 +4,8 @@ const MaterialDemand = lazy(() => import('./pages/MaterialDemand/MaterialDemand'
 const Projects = lazy(() => import('./pages/Projects/ProjectsPage'))
 
 export default function App() {
-  const projects = /^\/projects(?:\/|$)/.test(location.pathname)
+  const workspace = /^\/(?:projects|inventory)(?:\/|$)/.test(location.pathname)
   return <Suspense fallback={<p role="status">Loading ReBuild…</p>}>
-    {projects ? <Projects /> : <MaterialDemand />}
+    {workspace ? <Projects /> : <MaterialDemand />}
   </Suspense>
 }

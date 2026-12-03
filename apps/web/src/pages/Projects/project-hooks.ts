@@ -14,25 +14,31 @@ export function useQuery<T>(
   access: Access,
   path: string | undefined,
   revision = 0,
-  { keepDataOnRefresh = false } = {},
+  {
+    keepDataOnRefresh = false,
+    decode,
+  }: { keepDataOnRefresh?: boolean; decode?: (payload: unknown) => T } = {},
 ) {
   const { session, expire } = access
   const [result, setResult] = useState<QueryResult<T>>()
   useEffect(() => {
     if (!path) return
     const abort = new AbortController()
-    api<T>(path, session, { signal: abort.signal }).then(
-      (data) => {
-        if (!abort.signal.aborted) setResult({ path, session, revision, data })
-      },
-      (error: unknown) => {
-        if (abort.signal.aborted) return
-        if (error instanceof ApiError && error.status === 401) expire()
-        else setResult({ path, session, revision, error })
-      },
-    )
+    api<T>(path, session, { signal: abort.signal })
+      .then((data) => (decode ? decode(data) : data))
+      .then(
+        (data) => {
+          if (!abort.signal.aborted)
+            setResult({ path, session, revision, data })
+        },
+        (error: unknown) => {
+          if (abort.signal.aborted) return
+          if (error instanceof ApiError && error.status === 401) expire()
+          else setResult({ path, session, revision, error })
+        },
+      )
     return () => abort.abort()
-  }, [revision, path, session, expire])
+  }, [revision, path, session, expire, decode])
   if (result?.path !== path || result?.session !== session) return undefined
   if (
     result.revision === revision ||

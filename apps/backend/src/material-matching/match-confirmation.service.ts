@@ -1,6 +1,7 @@
 import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
 import { assertProjectOperation, assertProjectOperations, assertLocationAcceptsActivity, ownerProjectId, databaseCode } from '../projects/project-policy.js';
 import { AuthorizationService } from '../auth/authorization.service.js';
+import { isExpired } from '../inventory/inventory-quantities.js';
 import {
   BadRequestException,
   ConflictException,
@@ -139,8 +140,7 @@ export class MatchConfirmationService {
               quantity: Prisma.Decimal;
             }> = [];
             const selectedBatchIds = new Set<string>();
-            const today = new Date();
-            today.setUTCHours(0, 0, 0, 0);
+            const now = new Date();
 
             for (const candidate of result.matchCandidates) {
               const stock = await tx.inventoryStock.findUnique({
@@ -153,13 +153,15 @@ export class MatchConfirmationService {
               if (!stock) throw new ConflictException('A proposed stock no longer exists');
               if (
                 (stock.batch.supplier && (stock.batch.supplier.companyId !== project.companyId || stock.batch.supplier.status !== 'ACTIVE')) ||
+                (stock.batch.ownerCompanyId && stock.batch.ownerCompanyId !== project.companyId) ||
+                stock.batch.isActive === false ||
                 stock.batch.materialId !== item.materialId ||
                 !stock.batch.material.isActive ||
                 !stock.location.isActive ||
                 stock.location.companyId !== item.request.companyId ||
                 (stock.location.site && stock.location.site.status !== 'ACTIVE') ||
                 (stock.location.warehouse && !stock.location.warehouse.isActive) ||
-                (stock.batch.expiresAt && stock.batch.expiresAt < today)
+                isExpired(stock.batch.expiresAt, now)
               ) {
                 throw new ConflictException('A proposed stock is no longer eligible');
               }

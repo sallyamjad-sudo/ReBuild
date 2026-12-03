@@ -148,6 +148,8 @@ describe('InventoryStockService - Authorization', () => {
       id: 'stock-1',
       locationId: allowedLocationId,
       batchId,
+      batch: { supplierId: null, ownerCompanyId: null },
+      location: { companyId },
     };
 
     prisma.inventoryStock.findUnique.mockResolvedValue(

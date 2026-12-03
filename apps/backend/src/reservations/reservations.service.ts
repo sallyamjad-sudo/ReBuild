@@ -1,4 +1,5 @@
 import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
+import { isExpired } from '../inventory/inventory-quantities.js';
 import { assertLocationAcceptsActivity, assertProjectOperation, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
 
 import {
@@ -315,6 +316,11 @@ export class ReservationsService {
           'Material is inactive',
         );
       }
+
+      if (stock.batch.isActive === false || isExpired(stock.batch.expiresAt))
+        throw new ConflictException('Expired or inactive batches cannot be reserved');
+      if (stock.batch.ownerCompanyId && stock.batch.ownerCompanyId !== stock.location.companyId)
+        throw new ConflictException('Batch is unavailable for this location');
 
       if (
         item.materialId !== stock.batch.materialId

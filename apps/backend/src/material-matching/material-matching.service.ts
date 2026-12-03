@@ -1,4 +1,5 @@
 import { AuthorizationService } from '../auth/authorization.service.js';
+import { isExpired } from '../inventory/inventory-quantities.js';
 import { stockLocationFilters } from '../inventory-locations/inventory-location-scope.js';
 import { assertProjectOperation, databaseCode } from '../projects/project-policy.js';
 
@@ -160,7 +161,9 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
         where: {
           batch: {
             materialId: item.materialId,
-            material: { isActive: true },
+            isActive: true,
+            material: { isActive: true, category: { isActive: true } },
+            AND: [{ OR: [{ ownerCompanyId: null }, { ownerCompanyId: project.companyId }] }],
             OR: [{ supplierId: null }, { supplier: { companyId: project.companyId, status: 'ACTIVE' } }],
           },
           location: {
@@ -187,16 +190,11 @@ private positive(value: Prisma.Decimal): Prisma.Decimal {
         },
       }) : [];
 
-      const today = new Date();
-      today.setUTCHours(0, 0, 0, 0);
-
+      const now = new Date();
       const candidates: Candidate[] = [];
 
       for (const stock of stocks) {
-        if (
-          stock.batch.expiresAt &&
-          stock.batch.expiresAt.getTime() < today.getTime()
-        ) {
+        if (isExpired(stock.batch.expiresAt, now)) {
           continue;
         }
 

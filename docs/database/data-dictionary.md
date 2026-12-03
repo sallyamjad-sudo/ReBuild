@@ -2590,3 +2590,16 @@ implemented in Prisma or PostgreSQL.
 
 The Data Dictionary is a design reference, not an executable database schema.
 Do not run production migrations from this document alone.
+
+## Smart inventory additions
+
+| Model | Added fields and behavior |
+| --- | --- |
+| `InventoryStockThreshold` | Material and inventory location composite key, positive `Decimal(18,3)` minimum, and update timestamp. A threshold can precede the first stock record. |
+| `MaterialBatch` | Nullable `ownerCompanyId` for legacy compatibility and `isActive`. Company-owned batches have unique normalized codes per material. Creation audit, supplier and stock locations continue to establish legacy ownership. |
+| `InventoryStock` | Internal bigint `balanceRevision`. A database trigger advances it whenever any condition balance changes, including updates through existing workflows. |
+| `StockMovement` | `requestKey` and `requestFingerprint` support durable retries per actor. `reason` and `condition` provide adjustment context. Location and timestamp indexes support scoped history. |
+| `InventoryInspection` | Internal `stockRevision`, condition-level recorded and observed snapshots as decimal strings, reviewer, review timestamp and resolution. Existing inspection status tracks closure readiness. Legacy aggregate quantities remain available. |
+| `AttributeDefinition` | `enumOptions` lists allowed strings for an enumerated value. An empty array preserves legacy enum entries. |
+
+See [Smart multi-site inventory](../features/smart-inventory.md) for balance definitions, roles, and test setup.

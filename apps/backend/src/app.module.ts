@@ -19,6 +19,7 @@ import { ProjectAllocationsModule } from './project-allocations/project-allocati
 import { ReservationsModule } from './reservations/reservations.module.js';
 import { MaterialRequestsModule } from './material-requests/material-requests.module.js';
 import { MaterialMatchingModule } from './material-matching/material-matching.module.js';
+import { InventoryModule } from './inventory/inventory.module.js';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { MaterialMatchingModule } from './material-matching/material-matching.mo
     ReservationsModule,
     MaterialRequestsModule,
     MaterialMatchingModule,
+    InventoryModule,
   ],
   controllers: [AppController],
   providers: [AppService],

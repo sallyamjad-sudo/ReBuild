@@ -5,7 +5,11 @@ export const batchCreatedAction = 'MATERIAL_BATCH_CREATED';
 
 export async function assertBatchCanEnterCompany(
   tx: Prisma.TransactionClient,
-  batch: { id: string; supplier: { companyId: string; status: string } | null },
+  batch: {
+    id: string;
+    ownerCompanyId?: string | null;
+    supplier: { companyId: string; status: string } | null;
+  },
   companyId: string,
 ) {
   if (batch.supplier) {
@@ -17,8 +21,14 @@ export async function assertBatchCanEnterCompany(
         'The batch supplier is unavailable for this company',
       );
     }
-    return;
   }
+  const foreignStock = await tx.inventoryStock.findFirst({
+    where: { batchId: batch.id, location: { companyId: { not: companyId } } },
+    select: { id: true },
+  });
+  if (foreignStock || (batch.ownerCompanyId && batch.ownerCompanyId !== companyId))
+    throw new BadRequestException('Batch is unavailable for this company');
+  if (batch.ownerCompanyId) return;
   const origin = await tx.auditLog.findFirst({
     where: {
       entityId: batch.id,
@@ -29,9 +39,10 @@ export async function assertBatchCanEnterCompany(
   });
   if (origin) {
     if (origin.companyId !== companyId)
-      throw new BadRequestException('Batch belongs to a different company');
+      throw new BadRequestException('Batch is unavailable for this company');
     return;
   }
+  if (batch.supplier) return;
   const local = await tx.inventoryStock.findFirst({
     where: { batchId: batch.id, location: { companyId } },
     select: { id: true },

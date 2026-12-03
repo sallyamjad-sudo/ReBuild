@@ -9,7 +9,9 @@ import {
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import { MaterialsService } from './materials.service.js';
 
 @Controller('materials')
@@ -17,8 +19,8 @@ export class MaterialsController {
   constructor(private readonly materialsService: MaterialsService) {}
 
   @Post()
-  create(@Body() body: Parameters<MaterialsService['create']>[0]) {
-    return this.materialsService.create(body);
+  create(@Body() body: unknown, @Req() req: AuthenticatedRequest) {
+    return this.materialsService.create(body, req.user.id);
   }
 
   @Get()
@@ -35,12 +37,13 @@ export class MaterialsController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: Parameters<MaterialsService['update']>[1],
+    @Req() req: AuthenticatedRequest,
   ) {
-    return this.materialsService.update(id, body);
+    return this.materialsService.update(id, body, req.user.id);
   }
 
   @Delete(':id')
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.materialsService.remove(id);
+  remove(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedRequest) {
+    return this.materialsService.remove(id, req.user.id);
   }
 }

@@ -1,352 +1,172 @@
-
+import { randomUUID } from 'node:crypto';
 import {
   ForbiddenException,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Test, TestingModule } from '@nestjs/testing';
-import { vi } from 'vitest';
-
-import { PrismaService } from '../prisma/prisma.service.js';
-import { AuthorizationService } from '../auth/authorization.service.js';
+import { describe, expect, it, vi } from 'vitest';
+import type { AuthorizationService } from '../auth/authorization.service.js';
+import { Prisma } from '../generated/prisma/client.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
 import { StockMovementsService } from './stock-movements.service.js';
 
-describe('StockMovementsService', () => {
-  let service: StockMovementsService;
-
-  const userId = 'user-123';
-  const stockId = 'stock-123';
-
+function fixture() {
+  const userId = randomUUID();
+  const stockId = randomUUID();
+  const companyId = randomUUID();
+  const projectId = randomUUID();
+  const siteId = randomUUID();
+  const scope = { companyId, projectId, siteId };
   const location = {
-    id: 'location-123',
-    companyId: 'company-123',
-    siteId: 'site-123',
+    id: randomUUID(),
+    companyId,
+    siteId,
     warehouseId: null,
     isActive: true,
-    site: {
-      status: 'ACTIVE',
-      projectId: 'project-123',
-      project: {
-        companyId: 'company-123',
-      },
-    },
     warehouse: null,
+    site: { projectId, status: 'ACTIVE', project: { companyId } },
   };
-
-  const scope = {
-    companyId: 'company-123',
-    projectId: 'project-123',
-    siteId: 'site-123',
-  };
-
-  const movement = {
-    id: 'movement-123',
-    batchId: 'batch-123',
-    sourceLocationId: 'location-123',
-    destinationLocationId: null,
-    performedById: userId,
-    movementType: 'ISSUE',
-    quantity: '2',
-    sourceLocation: location,
-    destinationLocation: null,
-  };
-
-  const prismaMock = {
-    stockMovement: {
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
+  const batchId = randomUUID();
+  const stock = {
+    id: stockId,
+    batchId,
+    locationId: location.id,
+    location,
+    batch: {
+      id: batchId,
+      ownerCompanyId: companyId,
+      isActive: true,
+      supplier: null,
+      material: { isActive: true, category: { isActive: true } },
     },
-    $transaction: vi.fn(),
+    usableQuantity: new Prisma.Decimal(10),
+    damagedQuantity: new Prisma.Decimal(0),
+    quarantinedQuantity: new Prisma.Decimal(0),
+    reservations: [],
+    projectAllocations: [],
   };
-
-  const authorizationMock = {
-    assertPermission: vi.fn(),
+  const movement = { id: randomUUID(), quantity: '5', performedById: userId };
+  const tx = {
+    project: { findMany: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]) },
+    inventoryStock: {
+      findUnique: vi.fn().mockResolvedValue(stock),
+      findFirst: vi.fn().mockResolvedValue(null),
+      update: vi.fn(),
+    },
+    stockMovement: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue(movement),
+    },
+    auditLog: { create: vi.fn() },
   };
+  const prisma = {
+    stockMovement: {
+      findFirst: vi.fn().mockResolvedValue(movement),
+      findMany: vi.fn().mockResolvedValue([movement]),
+    },
+    $transaction: vi
+      .fn()
+      .mockImplementation((run: (client: typeof tx) => unknown) => run(tx)),
+  };
+  const auth = {
+    grants: vi.fn().mockResolvedValue([scope]),
+    assertPermissions: vi.fn(),
+  };
+  const input = {
+    inventoryStockId: stockId,
+    requestKey: randomUUID(),
+    movementType: 'RECEIPT',
+    quantity: '5',
+  };
+  const service = new StockMovementsService(
+    prisma as unknown as PrismaService,
+    auth as unknown as AuthorizationService,
+  );
+  return { prisma, service, tx, userId, auth, scope, input, movement };
+}
 
-  beforeEach(async () => {
-    vi.clearAllMocks();
-
-    authorizationMock.assertPermission.mockResolvedValue(
-      undefined,
+describe('StockMovementsService', () => {
+  it('requires an authenticated actor for reads and writes', async () => {
+    const { service, prisma, input } = fixture();
+    await expect(service.findOne(randomUUID())).rejects.toThrow(
+      UnauthorizedException,
     );
-
-    const module: TestingModule =
-      await Test.createTestingModule({
-        providers: [
-          StockMovementsService,
-          {
-            provide: PrismaService,
-            useValue: prismaMock,
-          },
-          {
-            provide: AuthorizationService,
-            useValue: authorizationMock,
-          },
-        ],
-      }).compile();
-
-    service = module.get<StockMovementsService>(
-      StockMovementsService,
-    );
+    await expect(service.create(input)).rejects.toThrow(UnauthorizedException);
+    expect(prisma.stockMovement.findFirst).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
-  it('rejects reading without authentication', async () => {
-    await expect(
-      service.findOne('movement-123'),
-    ).rejects.toThrow(UnauthorizedException);
-
-    expect(
-      prismaMock.stockMovement.findUnique,
-    ).not.toHaveBeenCalled();
-  });
-
-  it('allows reading a movement in an authorized project', async () => {
-    prismaMock.stockMovement.findUnique.mockResolvedValue(
-      movement,
-    );
-
-    const result = await service.findOne(
-      'movement-123',
-      userId,
-    );
-
-    expect(
-      authorizationMock.assertPermission,
-    ).toHaveBeenCalledWith(
-      userId,
-      'stock_movement.read',
-      scope,
-    );
-
-    expect(result.id).toBe('movement-123');
-    expect(result).not.toHaveProperty(
-      'sourceLocation',
-    );
-    expect(result).not.toHaveProperty(
-      'destinationLocation',
-    );
-  });
-
-  it('rejects reading a movement without project permission', async () => {
-    prismaMock.stockMovement.findUnique.mockResolvedValue(
-      movement,
-    );
-
-    authorizationMock.assertPermission.mockRejectedValue(
-      new ForbiddenException(
-        'Insufficient permissions',
-      ),
-    );
-
-    await expect(
-      service.findOne('movement-123', userId),
-    ).rejects.toThrow(ForbiddenException);
-  });
-
-  it('filters unauthorized movements from the list', async () => {
-    const otherLocation = {
-      ...location,
-      siteId: 'other-site',
-      site: {
-        projectId: 'other-project',
-        project: {
-          companyId: 'company-123',
-        },
-      },
-    };
-
-    prismaMock.stockMovement.findMany.mockResolvedValue([
-      movement,
+  it('uses the authorized scope for both movement endpoints in list and detail queries', async () => {
+    const { service, prisma, userId, movement } = fixture();
+    expect(await service.findAll(undefined, userId)).toEqual([movement]);
+    expect(await service.findOne(movement.id, userId)).toEqual(movement);
+    const constraints = expect.arrayContaining([
       {
-        ...movement,
-        id: 'movement-denied',
-        sourceLocation: otherLocation,
+        OR: [
+          { sourceLocationId: null },
+          { sourceLocation: { OR: expect.any(Array) } },
+        ],
+      },
+      {
+        OR: [
+          { destinationLocationId: null },
+          { destinationLocation: { OR: expect.any(Array) } },
+        ],
       },
     ]);
-
-    authorizationMock.assertPermission.mockImplementation(
-      async (
-        _userId: string,
-        _permission: string,
-        requestedScope: {
-          projectId?: string;
-        },
-      ) => {
-        if (
-          requestedScope.projectId ===
-          'other-project'
-        ) {
-          throw new ForbiddenException(
-            'Insufficient permissions',
-          );
-        }
-      },
-    );
-
-    const result = await service.findAll(
-      undefined,
-      userId,
-    );
-
-    expect(result).toHaveLength(1);
-    expect(result[0].id).toBe(
-      'movement-123',
-    );
-  });
-
-  it('rejects creating a movement without authentication', async () => {
-    await expect(
-      service.create({
-        inventoryStockId: stockId,
-        movementType: 'RECEIPT',
-        quantity: '5',
+    expect(prisma.stockMovement.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ AND: constraints }),
       }),
-    ).rejects.toThrow(UnauthorizedException);
-
-    expect(
-      prismaMock.$transaction,
-    ).not.toHaveBeenCalled();
+    );
+    expect(prisma.stockMovement.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ AND: constraints, id: movement.id }),
+      }),
+    );
+    prisma.stockMovement.findFirst.mockResolvedValueOnce(null);
+    await expect(service.findOne(movement.id, userId)).rejects.toThrow(
+      NotFoundException,
+    );
   });
 
-  it('uses the authenticated user as performedById', async () => {
-    const tx = {
-      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]) },
-      inventoryStock: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: stockId,
-          batchId: 'batch-123',
-          locationId: location.id,
-          location,
-          batch: {
-            material: {
-              isActive: true,
-            },
-          },
-        }),
-        update: vi.fn().mockResolvedValue({}),
-      },
-      stockMovement: {
-        create: vi.fn().mockResolvedValue({
-          id: 'new-movement',
-          performedById: userId,
-        }),
-      },
-    };
-
-    prismaMock.$transaction.mockImplementation(
-      async (
-        callback: (
-          transaction: typeof tx,
-        ) => Promise<unknown>,
-      ) => callback(tx),
-    );
-
-    await service.create(
-      {
-        inventoryStockId: stockId,
-        movementType: 'RECEIPT',
-        quantity: '5',
-      },
+  it('writes the authenticated actor and persists the request key and audit', async () => {
+    const { service, tx, input, auth, userId, scope, movement } = fixture();
+    await expect(service.create(input, userId)).resolves.toEqual(movement);
+    expect(auth.assertPermissions).toHaveBeenCalledWith(
       userId,
-    );
-
-    expect(
-      authorizationMock.assertPermission,
-    ).toHaveBeenCalledWith(
-      userId,
-      'stock_movement.create',
+      ['stock_movement.create'],
       scope,
       tx,
     );
-
-    expect(
-      tx.stockMovement.create,
-    ).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        performedById: userId,
-        movementType: 'RECEIPT',
-      }),
-    });
-  });
-
-  it('does not change stock when create permission is denied', async () => {
-    const tx = {
-      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]) },
-      inventoryStock: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: stockId,
-          batchId: 'batch-123',
-          locationId: location.id,
-          location,
-          batch: {
-            material: {
-              isActive: true,
-            },
-          },
-        }),
-        update: vi.fn(),
-        updateMany: vi.fn(),
-      },
-      stockMovement: {
-        create: vi.fn(),
-      },
-    };
-
-    prismaMock.$transaction.mockImplementation(
-      async (
-        callback: (
-          transaction: typeof tx,
-        ) => Promise<unknown>,
-      ) => callback(tx),
-    );
-
-    authorizationMock.assertPermission.mockRejectedValue(
-      new ForbiddenException(
-        'Insufficient permissions',
-      ),
-    );
-
-    await expect(
-      service.create(
-        {
-          inventoryStockId: stockId,
+    expect(tx.stockMovement.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          performedById: userId,
           movementType: 'RECEIPT',
-          quantity: '5',
-        },
-        userId,
-      ),
-    ).rejects.toThrow(ForbiddenException);
-
-    expect(
-      tx.inventoryStock.update,
-    ).not.toHaveBeenCalled();
-
-    expect(
-      tx.inventoryStock.updateMany,
-    ).not.toHaveBeenCalled();
-
-    expect(
-      tx.stockMovement.create,
-    ).not.toHaveBeenCalled();
-  });
-  it('does not treat a stock issue on hold as settlement', async () => {
-    const updateMany = vi.fn();
-    const tx = {
-      project: { findMany: vi.fn().mockResolvedValue([{ status: 'ON_HOLD' }]) },
-      inventoryStock: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: stockId, batchId: 'batch', locationId: location.id, location,
-          batch: { material: { isActive: true } },
+          requestKey: input.requestKey,
         }),
-        updateMany,
-      },
-    };
-    prismaMock.$transaction.mockImplementation(async (work: (client: typeof tx) => unknown) => work(tx));
-    await expect(service.create({ inventoryStockId: stockId, movementType: 'ISSUE', quantity: '1' }, userId))
-      .rejects.toThrow('ON_HOLD');
-    expect(updateMany).not.toHaveBeenCalled();
+      }),
+    );
+    expect(tx.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('leaves stock unchanged when write permission is denied', async () => {
+    const { service, tx, input, auth, userId } = fixture();
+    auth.assertPermissions.mockRejectedValueOnce(new ForbiddenException());
+    await expect(service.create(input, userId)).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(tx.inventoryStock.update).not.toHaveBeenCalled();
+    expect(tx.stockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a generic issue on hold as settlement', async () => {
+    const { service, tx, input, userId } = fixture();
+    tx.project.findMany.mockResolvedValueOnce([{ status: 'ON_HOLD' }]);
+    await expect(
+      service.create({ ...input, movementType: 'ISSUE' }, userId),
+    ).rejects.toThrow('ON_HOLD');
+    expect(tx.inventoryStock.update).not.toHaveBeenCalled();
   });
 });
