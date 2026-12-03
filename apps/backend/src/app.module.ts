@@ -1,4 +1,5 @@
 
+
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller.js';
@@ -19,12 +20,14 @@ import { ProjectAllocationsModule } from './project-allocations/project-allocati
 import { ReservationsModule } from './reservations/reservations.module.js';
 import { MaterialRequestsModule } from './material-requests/material-requests.module.js';
 import { MaterialMatchingModule } from './material-matching/material-matching.module.js';
+import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortage.module.js';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+    SurplusShortageModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,
