@@ -27,8 +27,14 @@ export class MaterialBatchesController {
   list(
     @Req() request: AuthenticatedRequest,
     @Query('materialId') materialId?: string,
+    @Query('companyId') companyId?: string,
   ) {
-    return this.batches.findAll(request.user.id, materialId);
+    return this.batches.findAll(request.user.id, materialId, companyId);
+  }
+
+  @Get('suppliers')
+  suppliers(@Req() request: AuthenticatedRequest, @Query('companyId', ParseUUIDPipe) companyId: string) {
+    return this.batches.suppliers(request.user.id, companyId);
   }
 
   @Get(':id')

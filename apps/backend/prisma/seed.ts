@@ -17,6 +17,12 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  { code: 'inventory.adjust', resource: 'inventory', action: 'adjust', description: 'Adjust inventory condition balances' },
+  { code: 'inventory.threshold.manage', resource: 'inventory', action: 'threshold.manage', description: 'Configure stock thresholds within authorized locations' },
+  { code: 'inventory.inspection.read', resource: 'inventory', action: 'inspection.read', description: 'Read physical inventory counts' },
+  { code: 'inventory.inspection.count', resource: 'inventory', action: 'inspection.count', description: 'Record physical inventory counts' },
+  { code: 'inventory.inspection.review', resource: 'inventory', action: 'inspection.review', description: 'Resolve physical inventory counts' },
+  { code: 'inventory.catalog.manage', resource: 'inventory', action: 'catalog.manage', description: 'Manage the shared material catalog as a deployment-designated administrator' },
   { code: 'material_batches.read', resource: 'material_batches', action: 'read', description: 'View company material batches' },
   { code: 'material_batches.create', resource: 'material_batches', action: 'create', description: 'Register a company material batch' },
   { code: 'material_batches.update', resource: 'material_batches', action: 'update', description: 'Update authorized batch metadata' },

@@ -1,5 +1,5 @@
 import ProjectLocationMap from './ProjectLocationMap'
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import logo from '../MaterialDemand/assets/demand/logo.webp'
 import { readSession, signIn, storeSession, type Session } from './api'
 import { Failure } from './components'
@@ -7,10 +7,13 @@ import Portfolio from './Portfolio'
 import ProjectWorkspace from './ProjectWorkspace'
 import './projects.css'
 
+const InventoryWorkspace = lazy(() => import('../Inventory/InventoryWorkspace'))
+
 export default function ProjectsPage() {
+  const inventory = location.pathname.startsWith('/inventory')
   useEffect(() => {
-    document.title = 'Projects | ReBuild'
-  }, [])
+    document.title = inventory ? 'Inventory | ReBuild' : 'Projects | ReBuild'
+  }, [inventory])
   const [session, setSession] = useState(readSession)
   const [expired, setExpired] = useState(false)
   const expire = useCallback(() => {
@@ -49,15 +52,16 @@ export default function ProjectsPage() {
           <img src={logo} alt="ReBuild" />
         </a>
         <nav aria-label="ReBuild">
-          <a href="/projects" aria-current={id !== 'map' ? 'page' : undefined}>
+          <a href="/projects" aria-current={!inventory && id !== 'map' ? 'page' : undefined}>
             Projects
           </a>
           <a
             href="/projects/map"
-            aria-current={id === 'map' ? 'page' : undefined}
+            aria-current={!inventory && id === 'map' ? 'page' : undefined}
           >
             Location map
           </a>
+          <a href="/inventory" aria-current={inventory ? 'page' : undefined}>Inventory</a>
           <a href="/material-demand">Material demand</a>
         </nav>
         {session && (
@@ -77,7 +81,9 @@ export default function ProjectsPage() {
         )}
       </aside>
       <main className="pm-main" id="project-main">
-        {id === 'map' ? (
+        {inventory ? (
+          <InventoryWorkspace access={{ session, expire }} />
+        ) : id === 'map' ? (
           <ProjectLocationMap access={{ session, expire }} />
         ) : id ? (
           <ProjectWorkspace id={id} access={{ session, expire }} />
@@ -126,7 +132,7 @@ function Login({
       <p>
         {expired
           ? 'Your session has ended. Sign in again to continue.'
-          : 'Use your ReBuild account to access your projects.'}
+          : 'Use your ReBuild account to access your workspace.'}
       </p>
       <form className="pm-form" onSubmit={(event) => void submit(event)}>
         <fieldset className="pm-fields" disabled={busy}>

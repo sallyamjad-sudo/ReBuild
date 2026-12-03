@@ -21,12 +21,6 @@ type AuthenticatedRequest = Request & {
   };
 };
 
-type CreateMovementBody = {
-  inventoryStockId?: string;
-  movementType?: 'RECEIPT' | 'ISSUE';
-  quantity?: string | number;
-};
-
 @Controller('stock-movements')
 export class StockMovementsController {
   constructor(
@@ -35,7 +29,7 @@ export class StockMovementsController {
 
   @Post()
   create(
-    @Body() body: CreateMovementBody,
+    @Body() body: unknown,
     @Req() request: AuthenticatedRequest,
   ) {
     return this.movementsService.create(

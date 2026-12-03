@@ -54,6 +54,57 @@ const auditFields = {
     'receivedAt',
     'manufacturedAt',
     'expiresAt',
+    'ownerCompanyId',
+    'isActive',
+  ],
+  StockMovement: [
+    'id',
+    'batchId',
+    'sourceLocationId',
+    'destinationLocationId',
+    'movementType',
+    'quantity',
+    'referenceId',
+    'condition',
+    'reason',
+    'balances',
+  ],
+  InventoryInspection: [
+    'id',
+    'inventoryStockId',
+    'recordedConditions',
+    'observedConditions',
+    'status',
+    'resolution',
+    'reviewedAt',
+    'reason',
+  ],
+  InventoryStockThreshold: ['locationId', 'materialId', 'minimumQuantity'],
+  InventoryStock: ['id', 'batchId', 'locationId'],
+  Material: [
+    'id',
+    'categoryId',
+    'code',
+    'name',
+    'baseUnit',
+    'description',
+    'isActive',
+    'materialAttributeValues',
+  ],
+  MaterialCategory: ['id', 'code', 'name', 'description', 'isActive'],
+  AttributeDefinition: [
+    'id',
+    'code',
+    'name',
+    'dataType',
+    'unit',
+    'enumOptions',
+  ],
+  CategoryAttribute: [
+    'categoryId',
+    'attributeId',
+    'isRequired',
+    'isHardConstraint',
   ],
 } as const;
 
@@ -63,6 +114,7 @@ export function auditProject(
     companyId: string;
     projectId?: string | null;
     actorUserId: string;
+    auditId?: string;
     entityType: keyof typeof auditFields;
     entityId: string;
     action: string;
@@ -79,6 +131,7 @@ export function auditProject(
     entityType,
     entityId,
     action,
+    auditId,
   } = data;
   const allowed = auditFields[entityType];
   const snapshot = (values: Record<string, unknown>) => {
@@ -93,6 +146,7 @@ export function auditProject(
   };
   return tx.auditLog.create({
     data: {
+      id: auditId,
       companyId,
       actorUserId,
       entityType,

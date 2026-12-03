@@ -22,6 +22,7 @@ enum CompanyStatus {
 
 // 1. Company
 model Company {
+  ownedMaterialBatches MaterialBatch[]
   id        String        @id @default(uuid()) @db.Uuid
   name      String        @db.VarChar(200)
   status    CompanyStatus
@@ -149,6 +150,7 @@ model Warehouse {
 
 // 5. InventoryLocation
 model InventoryLocation {
+  stockThresholds InventoryStockThreshold[]
   id          String   @id @default(uuid()) @db.Uuid
   companyId   String   @db.Uuid
   siteId      String?  @unique @db.Uuid
@@ -197,6 +199,7 @@ enum AttributeDataType {
 
 // 7. AttributeDefinition
 model AttributeDefinition {
+  enumOptions String[] @default([])
   id       String            @id @default(uuid()) @db.Uuid
   code     String            @unique @db.VarChar(100)
   name     String            @db.VarChar(150)
@@ -224,6 +227,7 @@ model CategoryAttribute {
 
 // 9. Material
 model Material {
+  stockThresholds InventoryStockThreshold[]
   id          String  @id @default(uuid()) @db.Uuid
   categoryId  String  @db.Uuid
   code        String  @unique @db.VarChar(100)
@@ -263,6 +267,9 @@ model MaterialAttributeValue {
 
 // 11. MaterialBatch
 model MaterialBatch {
+  ownerCompanyId String? @db.Uuid
+  ownerCompany Company? @relation(fields: [ownerCompanyId], references: [id], onDelete: Restrict)
+  isActive Boolean @default(true)
   id             String    @id @default(uuid()) @db.Uuid
   materialId     String    @db.Uuid
   batchCode      String    @db.VarChar(100)
@@ -282,10 +289,24 @@ model MaterialBatch {
 
   @@index([materialId])
   @@index([supplierId])
+  @@index([ownerCompanyId, materialId])
+}
+
+model InventoryStockThreshold {
+  locationId String @db.Uuid
+  materialId String @db.Uuid
+  minimumQuantity Decimal @db.Decimal(18, 3)
+  updatedAt DateTime @updatedAt
+  location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  material Material @relation(fields: [materialId], references: [id], onDelete: Restrict)
+
+  @@id([locationId, materialId])
+  @@index([materialId])
 }
 
 // 12. InventoryStock
 model InventoryStock {
+  balanceRevision BigInt @default(0)
   id                  String   @id @default(uuid()) @db.Uuid
   batchId             String   @db.Uuid
   locationId          String   @db.Uuid
@@ -321,6 +342,10 @@ enum StockMovementType {
 
 // 13. StockMovement
 model StockMovement {
+  requestKey String? @db.Uuid
+  requestFingerprint String? @db.VarChar(64)
+  reason String? @db.Text
+  condition String? @db.VarChar(16)
   id                    String            @id @default(uuid()) @db.Uuid
   batchId               String            @db.Uuid
   sourceLocationId      String?           @db.Uuid
@@ -340,6 +365,8 @@ model StockMovement {
   @@index([sourceLocationId])
   @@index([destinationLocationId])
   @@index([performedById])
+  @@unique([performedById, requestKey])
+  @@index([createdAt, id])
 }
 
 // 14. ProjectAllocation
@@ -947,6 +974,13 @@ enum InventoryInspectionStatus {
 
 // 33. InventoryInspection
 model InventoryInspection {
+  stockRevision BigInt?
+  recordedConditions Json? @db.JsonB
+  observedConditions Json? @db.JsonB
+  reviewedById String? @db.Uuid
+  reviewedAt DateTime?
+  resolution String? @db.VarChar(16)
+  reviewedBy User? @relation("InventoryInspection_reviewedById", fields: [reviewedById], references: [id], onDelete: Restrict)
   id               String                            @id @default(uuid()) @db.Uuid
   inventoryStockId String                            @db.Uuid
   inspectedById    String                            @db.Uuid
@@ -963,6 +997,7 @@ model InventoryInspection {
 
   @@index([inventoryStockId])
   @@index([inspectedById])
+  @@index([reviewedById])
 }
 
 // ==========================================
@@ -977,6 +1012,7 @@ enum UserStatus {
 
 // 34. User
 model User {
+  reviewedInventoryInspections InventoryInspection[] @relation("InventoryInspection_reviewedById")
   id              String     @id @default(uuid()) @db.Uuid
   email           String     @unique @db.VarChar(255)
   passwordHash    String     @db.VarChar(255)

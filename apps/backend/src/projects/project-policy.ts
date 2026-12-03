@@ -17,17 +17,16 @@ export function assertProjectOperation(
   project: { status: ProjectStatus },
   operation: Operation,
 ) {
-  const { status } = project;
-  const allowed =
-    operation === 'initiate'
-      ? status === 'ACTIVE'
-      : operation === 'settle'
-        ? status !== 'ARCHIVED'
-        : status === 'PLANNING' || status === 'ACTIVE' || status === 'ON_HOLD';
-  if (!allowed)
+  if (!projectAllowsOperation(project.status, operation))
     throw new ConflictException(
-      `Cannot ${operation} while the project is ${status}`,
+      `Cannot ${operation} while the project is ${project.status}`,
     );
+}
+
+export function projectAllowsOperation(status: ProjectStatus, operation: Operation) {
+  if (operation === 'initiate') return status === 'ACTIVE';
+  if (operation === 'settle') return status !== 'ARCHIVED';
+  return status === 'PLANNING' || status === 'ACTIVE' || status === 'ON_HOLD';
 }
 
 // Use inside the same Serializable transaction as the operation.
@@ -101,13 +100,15 @@ export function ownerProjectId(location: OperationalLocation) {
 }
 
 export function assertLocationAcceptsActivity(location: OperationalLocation) {
-  if (
-    !location.isActive ||
-    (location.site && location.site.status !== 'ACTIVE') ||
-    (location.warehouse && !location.warehouse.isActive)
-  ) {
+  if (!locationAcceptsActivity(location)) {
     throw new ConflictException(
       'Inventory location, site, or warehouse is inactive',
     );
   }
+}
+
+export function locationAcceptsActivity(location: OperationalLocation) {
+  return location.isActive &&
+    (!location.site || location.site.status === 'ACTIVE') &&
+    (!location.warehouse || location.warehouse.isActive);
 }

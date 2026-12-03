@@ -30,14 +30,21 @@ export default function LocationMap({
   points,
   selected,
   onSelect,
+  reference,
+  onPinSelect,
+  highlightedId,
 }: {
   points?: MapPin[]
   selected?: Coordinates
   onSelect?: (coordinates: Coordinates) => void
+  reference?: Coordinates
+  onPinSelect?: (id: string) => void
+  highlightedId?: string
 }) {
   const node = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map>(null)
   const layers = useRef<L.LayerGroup>(null)
+  const pins = useRef(new Map<string, L.Marker>())
   const basemap = useSyncExternalStore(consent.subscribe, consent.getSnapshot)
   const [tileError, setTileError] = useState(false)
   const [mapError, setMapError] = useState(false)
@@ -87,6 +94,7 @@ export default function LocationMap({
     const markers = layers.current
     if (!instance || !markers) return
     markers.clearLayers()
+    pins.current.clear()
     const rows: MapPin[] = selected
       ? [
           {
@@ -97,7 +105,10 @@ export default function LocationMap({
             active: true,
           },
         ]
-      : (points ?? [])
+      : [
+          ...(points ?? []),
+          ...(reference ? [{ ...reference, id: 'reference', title: 'Distance reference', kind: 'selection' as const, active: true }] : []),
+        ]
     rows.forEach((row) => {
       const position: L.LatLngTuple = [row.latitude, row.longitude]
       const label = `${kindLabels[row.kind]} · ${row.title}${row.active ? '' : ' · Inactive'}`
@@ -116,6 +127,8 @@ export default function LocationMap({
       const details = document.createElement('div')
       details.textContent = label
       marker.bindPopup(details)
+      marker.on('click', () => onPinSelect?.(row.id))
+      pins.current.set(row.id, marker)
       marker.on('dragend', () => {
         const position = marker.getLatLng().wrap()
         onSelect?.({ latitude: position.lat, longitude: position.lng })
@@ -145,7 +158,13 @@ export default function LocationMap({
     return () => {
       instance.off('click', click)
     }
-  }, [points, selected, onSelect])
+  }, [points, selected, onSelect, reference, onPinSelect])
+
+  useEffect(() => {
+    if (!highlightedId) return
+    const marker = pins.current.get(highlightedId)
+    if (marker) marker.openPopup()
+  }, [highlightedId, points, reference])
 
   return (
     <div className="pm-map-wrap">

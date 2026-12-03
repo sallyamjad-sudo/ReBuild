@@ -1,29 +1,96 @@
-import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
-import { assertLocationAcceptsActivity, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
-
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-
-import { PrismaService } from '../prisma/prisma.service.js';
+import { createHash } from 'node:crypto';
+import { AuthorizationService } from '../auth/authorization.service.js';
 import { Prisma } from '../generated/prisma/client.js';
-
 import {
-  AuthorizationService,
-} from '../auth/authorization.service.js';
+  inventoryLocationScope,
+  locationScopeRelations,
+  stockLocationFilters,
+} from '../inventory-locations/inventory-location-scope.js';
+import { assertBatchCanEnterCompany } from '../material-batches/material-batch-scope.js';
+import { auditProject } from '../projects/project-audit.js';
+import {
+  choice,
+  fields,
+  optionalText,
+  requiredText,
+  uuid,
+} from '../projects/project-input.js';
+import {
+  assertLocationAcceptsActivity,
+  assertProjectOperations,
+  databaseCode,
+  ownerProjectId,
+  serializable,
+} from '../projects/project-policy.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  assertAdjustmentAllowed,
+  assertBalanceFits,
+  availability,
+  balanceJson,
+  commitments,
+  conditions,
+  isExpired,
+  quantity,
+} from '../inventory/inventory-quantities.js';
 
-type CreateMovementDto = {
-  inventoryStockId?: string;
-  movementType?: 'RECEIPT' | 'ISSUE';
-  quantity?: string | number;
-};
+export function movementScope(
+  scopes: Prisma.InventoryLocationWhereInput[],
+): Prisma.StockMovementWhereInput {
+  return {
+    AND: [
+      {
+        OR: [
+          { sourceLocationId: { not: null } },
+          { destinationLocationId: { not: null } },
+        ],
+      },
+      { OR: [{ sourceLocationId: null }, { sourceLocation: { OR: scopes } }] },
+      {
+        OR: [
+          { destinationLocationId: null },
+          { destinationLocation: { OR: scopes } },
+        ],
+      },
+    ],
+  };
+}
 
-type MovementLocation = Parameters<typeof inventoryLocationScope>[0];
+export const movementOrder = [
+  { createdAt: 'desc' },
+  { id: 'desc' },
+] satisfies Prisma.StockMovementOrderByWithRelationInput[];
+export const movementFields = {
+  id: true,
+  batchId: true,
+  sourceLocationId: true,
+  destinationLocationId: true,
+  quantity: true,
+  movementType: true,
+  referenceId: true,
+  performedById: true,
+  createdAt: true,
+  reason: true,
+  condition: true,
+} satisfies Prisma.StockMovementSelect;
+
+const movementStock = {
+  ...commitments,
+  batch: {
+    include: {
+      material: { include: { category: true } },
+      supplier: { select: { companyId: true, status: true } },
+    },
+  },
+  location: { include: locationScopeRelations },
+} satisfies Prisma.InventoryStockInclude;
 
 @Injectable()
 export class StockMovementsService {
@@ -32,375 +99,267 @@ export class StockMovementsService {
     private readonly authorization: AuthorizationService,
   ) {}
 
-  private requireUser(userId?: string): string {
-    if (!userId) {
-      throw new UnauthorizedException(
-        'Authentication required',
-      );
-    }
-
+  private requireUser(userId?: string) {
+    if (!userId) throw new UnauthorizedException('Authentication required');
     return userId;
   }
 
-  private async authorizeLocation(
-    userId: string,
-    permissionCode: string,
-    location: MovementLocation,
-    tx?: Prisma.TransactionClient,
-  ): Promise<void> {
-    const scope = inventoryLocationScope(location);
-
-    await this.authorization.assertPermission(
-      userId,
-      permissionCode,
-      scope,
-      ...(tx ? [tx] as const : []),
-    );
-  }
-
-  private async authorizeMovement(
-    userId: string,
-    movement: {
-      sourceLocation: MovementLocation | null;
-      destinationLocation: MovementLocation | null;
-    },
-  ): Promise<void> {
-    const locations = [
-      movement.sourceLocation,
-      movement.destinationLocation,
-    ].filter(
-      (location): location is MovementLocation =>
-        location !== null,
-    );
-
-    if (locations.length === 0) {
-      throw new ForbiddenException(
-        'Stock movement has no authorized location',
-      );
-    }
-
-    for (const location of locations) {
-      await this.authorizeLocation(
-        userId,
-        'stock_movement.read',
-        location,
-      );
-    }
-  }
-
-  async create(
-    data: CreateMovementDto,
-    userId?: string,
-  ) {
-    const authenticatedUserId =
-      this.requireUser(userId);
-
-    if (!data || typeof data !== 'object') {
-      throw new BadRequestException(
-        'Request body is required',
-      );
-    }
-
+  async create(input: unknown, userId?: string) {
+    const actor = this.requireUser(userId);
+    const body = fields(input, [
+      'inventoryStockId',
+      'batchId',
+      'locationId',
+      'movementType',
+      'quantity',
+      'requestKey',
+      'reason',
+      'condition',
+      'direction',
+    ]);
+    const type = choice(body.movementType, 'movementType', [
+      'RECEIPT',
+      'ISSUE',
+      'ADJUSTMENT',
+    ]);
+    const stockId =
+      body.inventoryStockId === undefined
+        ? undefined
+        : uuid(body.inventoryStockId, 'inventoryStockId');
+    const opening = !stockId && type === 'RECEIPT';
+    if (!stockId && !opening)
+      throw new BadRequestException('inventoryStockId is required');
     if (
-      data.movementType !== 'RECEIPT' &&
-      data.movementType !== 'ISSUE'
-    ) {
+      stockId &&
+      (body.batchId !== undefined || body.locationId !== undefined)
+    )
       throw new BadRequestException(
-        'Only RECEIPT and ISSUE are currently supported',
+        'Choose either a stock record or an opening balance',
       );
-    }
-
+    const batchId = opening ? uuid(body.batchId, 'batchId') : undefined;
+    const locationId = opening
+      ? uuid(body.locationId, 'locationId')
+      : undefined;
+    const amount = quantity(body.quantity);
+    const key = uuid(body.requestKey, 'requestKey');
+    const reason =
+      type === 'ADJUSTMENT'
+        ? requiredText(body.reason, 'reason', 1000)
+        : optionalText(body.reason, 'reason', 1000);
     if (
-      typeof data.inventoryStockId !== 'string' ||
-      !data.inventoryStockId
-    ) {
-      throw new BadRequestException(
-        'inventoryStockId is required',
-      );
-    }
+      type === 'ISSUE' &&
+      (body.condition !== undefined || body.direction !== undefined)
+    )
+      throw new BadRequestException('Issues use usable stock');
+    if (type !== 'ADJUSTMENT' && body.direction !== undefined)
+      throw new BadRequestException('Direction applies only to adjustments');
+    const condition =
+      body.condition === undefined && type !== 'ADJUSTMENT'
+        ? 'usable'
+        : choice(body.condition, 'condition', conditions);
+    const subtract =
+      type === 'ISSUE' ||
+      (type === 'ADJUSTMENT' &&
+        choice(body.direction, 'direction', ['increase', 'decrease']) ===
+          'decrease');
+    const fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify([
+          stockId,
+          batchId,
+          locationId,
+          type,
+          amount.toString(),
+          reason ?? null,
+          condition,
+          subtract,
+        ]),
+      )
+      .digest('hex');
 
-    const quantityText = String(
-      data.quantity ?? '',
-    );
-
-    if (
-      !/^\d+(\.\d{1,3})?$/.test(quantityText) ||
-      quantityText.length > 20
-    ) {
-      throw new BadRequestException(
-        'Quantity must be a positive number with up to 3 decimal places',
-      );
-    }
-
-    const quantity = new Prisma.Decimal(
-      quantityText,
-    );
-
-    if (quantity.lte(0)) {
-      throw new BadRequestException(
-        'Quantity must be greater than zero',
-      );
-    }
-
-    // Retry serializable transaction conflicts.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        return await this.prisma.$transaction(
-          async (tx) => {
-            const stock =
-              await tx.inventoryStock.findUnique({
-                where: {
-                  id: data.inventoryStockId!,
-                },
-                include: {
-                  location: {
-                    include: locationScopeRelations,
-                  },
-                  batch: {
-                    include: {
-                      material: true,
-                      supplier: { select: { companyId: true, status: true } },
-                    },
-                  },
-                },
-              });
-
-            if (!stock) {
-              throw new NotFoundException(
-                'Inventory stock not found',
-              );
-            }
-
-            // Authorization must happen before
-            // changing quantities or creating movement.
-            await this.authorizeLocation(
-              authenticatedUserId,
-              'stock_movement.create',
-              stock.location,
-              tx,
+    const apply = () =>
+      serializable(this.prisma, async (tx) => {
+        let stock = stockId
+          ? await tx.inventoryStock.findUnique({
+              where: { id: stockId },
+              include: movementStock,
+            })
+          : null;
+        const location =
+          stock?.location ??
+          (locationId &&
+            (await tx.inventoryLocation.findUnique({
+              where: { id: locationId },
+              include: locationScopeRelations,
+            })));
+        if (!location)
+          throw new NotFoundException('Inventory stock or location not found');
+        const scope = inventoryLocationScope(location);
+        await this.authorization.assertPermissions(
+          actor,
+          [
+            type === 'ADJUSTMENT'
+              ? 'inventory.adjust'
+              : 'stock_movement.create',
+            ...(opening ? ['inventory_stock.create'] : []),
+          ],
+          scope,
+          tx,
+        );
+        const previous = await tx.stockMovement.findUnique({
+          where: {
+            performedById_requestKey: { performedById: actor, requestKey: key },
+          },
+          select: { ...movementFields, requestFingerprint: true },
+        });
+        if (previous) {
+          const { requestFingerprint, ...movement } = previous;
+          if (requestFingerprint !== fingerprint)
+            throw new ConflictException(
+              'This request key was used for a different operation',
             );
+          return movement;
+        }
+        const projectId = ownerProjectId(location);
+        await assertProjectOperations(tx, [projectId], 'initiate');
+        assertLocationAcceptsActivity(location);
 
-            if (
-              !stock.location.isActive ||
-              !stock.batch.material.isActive
-            ) {
-              throw new BadRequestException(
-                'Inventory location or material is inactive',
-              );
-            }
-
-            const receipt = data.movementType === 'RECEIPT';
-            await assertProjectOperations(tx, [ownerProjectId(stock.location)], 'initiate');
-            assertLocationAcceptsActivity(stock.location);
-            if (receipt) {
-              if (stock.batch.supplier && (stock.batch.supplier.companyId !== stock.location.companyId || stock.batch.supplier.status !== 'ACTIVE')) {
-                throw new BadRequestException('The batch supplier is unavailable for this company');
-              }
-              await tx.inventoryStock.update({
-                where: {
-                  id: stock.id,
-                },
-                data: {
-                  usableQuantity: {
-                    increment: quantity,
-                  },
-                },
-              });
-
-              return tx.stockMovement.create({
-                data: {
-                  batchId: stock.batchId,
-                  destinationLocationId:
-                    stock.locationId,
-                  performedById:
-                    authenticatedUserId,
-                  quantity,
-                  movementType: 'RECEIPT',
-                },
-              });
-            }
-
-            // Reserved or allocated stock must
-            // use its dedicated fulfillment flow.
-            const [
-              reservationCount,
-              allocationCount,
-            ] = await Promise.all([
-              tx.reservation.count({
-                where: {
-                  inventoryStockId: stock.id,
-                  status: 'ACTIVE',
-                },
-              }),
-              tx.projectAllocation.count({
-                where: {
-                  inventoryStockId: stock.id, quantity: { gt: 0 },
-                },
-              }),
-            ]);
-
-            if (
-              reservationCount > 0 ||
-              allocationCount > 0
-            ) {
-              throw new ConflictException(
-                'Stock has reservations or allocations; use the dedicated fulfillment workflow',
-              );
-            }
-
-            const result =
-              await tx.inventoryStock.updateMany({
-                where: {
-                  id: stock.id,
-                  usableQuantity: {
-                    gte: quantity,
-                  },
-                },
-                data: {
-                  usableQuantity: {
-                    decrement: quantity,
-                  },
-                },
-              });
-
-            if (result.count !== 1) {
-              throw new ConflictException(
-                'Insufficient usable stock quantity',
-              );
-            }
-
-            return tx.stockMovement.create({
-              data: {
-                batchId: stock.batchId,
-                sourceLocationId:
-                  stock.locationId,
-                performedById:
-                  authenticatedUserId,
-                quantity,
-                movementType: 'ISSUE',
-              },
-            });
-          },
-          {
-            isolationLevel:
-              Prisma.TransactionIsolationLevel
-                .Serializable,
-          },
-        );
-      } catch (error: unknown) {
+        if (batchId) {
+          const batch = await tx.materialBatch.findUnique({
+            where: { id: batchId },
+            include: movementStock.batch.include,
+          });
+          if (!batch)
+            throw new NotFoundException('Available material batch not found');
+          await assertBatchCanEnterCompany(tx, batch, location.companyId);
+          stock = await tx.inventoryStock.create({
+            data: { batchId, locationId: location.id },
+            include: movementStock,
+          });
+        }
+        if (!stock) throw new NotFoundException('Inventory stock not found');
+        const batch = stock.batch;
         if (
-          databaseCode(error, 'P2034')
-        ) {
-          if (attempt < 2) {
-            continue;
-          }
-
+          (batch.ownerCompanyId && batch.ownerCompanyId !== location.companyId) ||
+          (batch.supplier && batch.supplier.companyId !== location.companyId)
+        ) throw new ConflictException('Batch is unavailable for this location');
+        if (
+          !batch.isActive ||
+          !batch.material.isActive ||
+          !batch.material.category.isActive
+        )
           throw new ConflictException(
-            'Concurrent stock update. Please retry',
+            'Inventory batch, material, or category is inactive',
           );
-        }
+        if (type === 'RECEIPT' && !opening)
+          await assertBatchCanEnterCompany(tx, batch, location.companyId);
+        if (
+          isExpired(batch.expiresAt) &&
+          (type === 'ISSUE' || (!subtract && condition === 'usable'))
+        )
+          throw new ConflictException(
+            'Expired batch cannot be issued or added as usable stock',
+          );
+        if (
+          type === 'ISSUE' &&
+          (stock.reservations.length ||
+            stock.projectAllocations.some(({ quantity }) => quantity.gt(0)))
+        )
+          throw new ConflictException(
+            'Stock has reservations or allocations; use the dedicated fulfillment workflow',
+          );
+        const field = `${condition}Quantity` as const;
+        const balance = { ...balanceJson(stock) };
+        const nextQuantity = stock[field].plus(
+          subtract ? amount.negated() : amount,
+        );
+        assertBalanceFits(nextQuantity);
+        if (type === 'ADJUSTMENT')
+          assertAdjustmentAllowed(stock, { ...stock, [field]: nextQuantity });
+        else if (availability(stock).issues.length)
+          throw new ConflictException(
+            'Review inconsistent stock before recording a movement',
+          );
 
-        throw error;
-      }
-    }
-
-    throw new ConflictException(
-      'Could not process stock movement',
-    );
-  }
-
-  async findAll(
-    batchId?: string,
-    userId?: string,
-  ) {
-    const authenticatedUserId =
-      this.requireUser(userId);
-
-    const movements =
-      await this.prisma.stockMovement.findMany({
-        where: batchId
-          ? { batchId }
-          : undefined,
-        include: {
-          sourceLocation: {
-            include: locationScopeRelations,
+        await tx.inventoryStock.update({
+          where: { id: stock.id },
+          data: { [field]: nextQuantity },
+        });
+        const movement = await tx.stockMovement.create({
+          data: {
+            batchId: stock.batchId,
+            sourceLocationId: subtract ? location.id : null,
+            destinationLocationId: subtract ? null : location.id,
+            movementType: type,
+            quantity: amount,
+            performedById: actor,
+            reason,
+            condition,
+            requestKey: key,
+            requestFingerprint: fingerprint,
+            referenceId: stock.id,
           },
-          destinationLocation: {
-            include: locationScopeRelations,
+          select: movementFields,
+        });
+        await auditProject(tx, {
+          companyId: location.companyId,
+          projectId,
+          actorUserId: actor,
+          entityId: movement.id,
+          entityType: 'StockMovement',
+          action: `STOCK_${type}`,
+          before: { balances: balance },
+          after: {
+            ...movement,
+            balances: { ...balance, [field]: nextQuantity.toString() },
           },
-        },
-        orderBy: {
-          createdAt: 'desc',
-        },
+        });
+        return movement;
       });
 
-    const authorizedMovements = [];
-
-    for (const movement of movements) {
+    try {
+      return await apply();
+    } catch (error) {
+      if (!databaseCode(error, 'P2002')) throw error;
+      // A simultaneous duplicate can hit the unique index before a serialization retry.
       try {
-        await this.authorizeMovement(
-          authenticatedUserId,
-          movement,
-        );
-
-        const {
-          sourceLocation,
-          destinationLocation,
-          ...movementData
-        } = movement;
-
-        authorizedMovements.push(
-          movementData,
-        );
-      } catch (error) {
-        if (error instanceof ForbiddenException) {
-          continue;
-        }
-
-        throw error;
+        return await apply();
+      } catch (retryError) {
+        if (databaseCode(retryError, 'P2002'))
+          throw new ConflictException(
+            'Stock is already registered for this batch and location',
+          );
+        throw retryError;
       }
     }
-
-    return authorizedMovements;
   }
 
-  async findOne(
-    id: string,
-    userId?: string,
-  ) {
-    const authenticatedUserId =
-      this.requireUser(userId);
-
-    const movement =
-      await this.prisma.stockMovement.findUnique({
-        where: { id },
-        include: {
-          sourceLocation: {
-            include: locationScopeRelations,
-          },
-          destinationLocation: {
-            include: locationScopeRelations,
-          },
-        },
-      });
-
-    if (!movement) {
-      throw new NotFoundException(
-        'Stock movement not found',
-      );
-    }
-
-    await this.authorizeMovement(
-      authenticatedUserId,
-      movement,
+  async findAll(batchId?: string, userId?: string) {
+    const actor = this.requireUser(userId);
+    const scopes = stockLocationFilters(
+      await this.authorization.grants(actor, ['stock_movement.read']),
     );
+    if (!scopes.length) return [];
+    return this.prisma.stockMovement.findMany({
+      where: {
+        ...movementScope(scopes),
+        batchId: batchId ? uuid(batchId, 'batchId') : undefined,
+      },
+      orderBy: movementOrder,
+      select: movementFields,
+    });
+  }
 
-    const {
-      sourceLocation,
-      destinationLocation,
-      ...movementData
-    } = movement;
-
-    return movementData;
+  async findOne(id: string, userId?: string) {
+    const actor = this.requireUser(userId);
+    const scopes = stockLocationFilters(
+      await this.authorization.grants(actor, ['stock_movement.read']),
+    );
+    const movement = await this.prisma.stockMovement.findFirst({
+      where: { ...movementScope(scopes), id },
+      select: movementFields,
+    });
+    if (!movement) throw new NotFoundException('Stock movement not found');
+    return movement;
   }
 }

@@ -56,7 +56,7 @@ function App() {
         <ul className="sections" aria-label="Workspace sections">
           {sections.map(([icon, label]) => (
             <li key={icon} aria-current={icon === 'demand' ? 'page' : undefined}>
-              <img src={new URL(`./assets/demand/${icon}.png`, import.meta.url).href} alt="" />{icon === 'projects' ? <a href="/projects" style={{ color: 'inherit' }}>{label}</a> : label}
+              <img src={new URL(`./assets/demand/${icon}.png`, import.meta.url).href} alt="" />{icon === 'projects' || icon === 'inventory' ? <a href={`/${icon}`} style={{ color: 'inherit' }}>{label}</a> : label}
             </li>
           ))}
         </ul>
