@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { approvalCodes } from '../src/approvals/approval-permissions.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -17,6 +18,12 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  ...approvalCodes.map((code) => ({
+    code,
+    resource: 'approval',
+    action: code.slice('approval.'.length),
+    description: `Approval workspace permission: ${code}`,
+  })),
   { code: 'inventory.adjust', resource: 'inventory', action: 'adjust', description: 'Adjust inventory condition balances' },
   { code: 'inventory.threshold.manage', resource: 'inventory', action: 'threshold.manage', description: 'Configure stock thresholds within authorized locations' },
   { code: 'inventory.inspection.read', resource: 'inventory', action: 'inspection.read', description: 'Read physical inventory counts' },

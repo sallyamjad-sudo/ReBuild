@@ -90,10 +90,16 @@ export async function projectPendingApprovals(
       UNION ALL SELECT m.id, 'STOCK_ADJUSTMENT' FROM "StockMovement" m
         WHERE m."sourceLocationId" IN (SELECT id FROM owned_locations)
           OR m."destinationLocationId" IN (SELECT id FROM owned_locations)
+      UNION ALL SELECT adjustment.id, 'STOCK_ADJUSTMENT' FROM "StockAdjustmentRequest" adjustment
+        WHERE adjustment."companyId" = ${companyId}::uuid
+          AND adjustment."locationId" IN (SELECT id FROM owned_locations)
     )
     SELECT COUNT(*)::int AS count FROM "ApprovalRequest" a
     JOIN "ApprovalWorkflow" w ON w.id = a."workflowId"
-    WHERE w."companyId" = ${companyId}::uuid AND a.status IN ('PENDING', 'IN_PROGRESS')
+    WHERE w."companyId" = ${companyId}::uuid AND (
+      a.status IN ('PENDING', 'IN_PROGRESS') OR
+      (a.status = 'APPROVED' AND a."executionStatus" = 'PENDING')
+    )
       AND EXISTS (SELECT 1 FROM operations o WHERE o.id = a."operationId" AND o.type = a."operationType"::text
         AND o.type = w."operationType"::text)
   `;

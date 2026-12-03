@@ -20,6 +20,7 @@ import { ReservationsModule } from './reservations/reservations.module.js';
 import { MaterialRequestsModule } from './material-requests/material-requests.module.js';
 import { MaterialMatchingModule } from './material-matching/material-matching.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
+import { ApprovalsModule } from './approvals/approvals.module.js';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { InventoryModule } from './inventory/inventory.module.js';
     MaterialRequestsModule,
     MaterialMatchingModule,
     InventoryModule,
+    ApprovalsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

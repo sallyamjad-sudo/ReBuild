@@ -47,6 +47,8 @@ function fixture() {
   };
   const movement = { id: randomUUID(), quantity: '5', performedById: userId };
   const tx = {
+    stockAdjustmentRequest: { findUnique: vi.fn().mockResolvedValue(null) },
+    inventoryInspection: { findUnique: vi.fn().mockResolvedValue(null) },
     project: { findMany: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]) },
     inventoryStock: {
       findUnique: vi.fn().mockResolvedValue(stock),

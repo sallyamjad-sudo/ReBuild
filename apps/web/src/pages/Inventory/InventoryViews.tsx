@@ -6,6 +6,7 @@ import type { Coordinates } from '../Projects/coordinates'
 import { useQuery } from '../Projects/project-hooks'
 import { Choices, DecimalInput, Table } from './InventoryStock'
 import { decimalDifference } from './inventory-decimals'
+import { approvalLink } from '../Approvals/approval-outcome'
 import { decodeMaterials } from './inventory-options'
 import {
   displayTime,
@@ -921,7 +922,13 @@ export function InventoryInspections(props: WorkspaceProps) {
                   <td>{r.observedQuantity ?? '—'}</td>
                   <td>{r.resolution ?? r.status.replaceAll('_', ' ')}</td>
                   <td>
-                    <button type="button" onClick={() => setInspection(r)}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.clearNotice()
+                        setInspection(r)
+                      }}
+                    >
                       {context.locations.some((l) =>
                         l.capabilities.includes(permissions.review),
                       ) && r.status !== 'COMPLETED'
@@ -966,13 +973,14 @@ function InspectionDetails({
   )
   const canReview =
     inspection.status !== 'COMPLETED' &&
+    !inspection.reconciliationPending &&
     !!inspection.observedConditions &&
     location?.canReview &&
     location?.capabilities.includes(permissions.review)
   const canApply =
     location?.canSettle && location.capabilities.includes(permissions.adjust)
-  const form = useInventoryForm(access, (message) => {
-    change(message)
+  const form = useInventoryForm(access, (message, approvalId) => {
+    change(message, approvalId)
     close()
   })
   return (
@@ -1010,12 +1018,25 @@ function InspectionDetails({
           )
         })}
       </Table>
+      {inspection.reconciliationPending && (
+        <p className="pm-feedback">
+          Reconciliation is awaiting approval.
+          {inspection.approvalRequestId && (
+            <>
+              {' '}
+              <a href={approvalLink(inspection.approvalRequestId)}>
+                View approval request
+              </a>
+            </>
+          )}
+        </p>
+      )}
       {canReview && (
         <form
           onSubmit={(event) =>
             void form.submit(
               event,
-              (data) =>
+              (data, requestKey) =>
                 mutation(
                   access,
                   '/inventory/inspections/' + inspection.id + '/review',
@@ -1023,9 +1044,11 @@ function InspectionDetails({
                   {
                     decision: value(data, 'decision'),
                     reason: value(data, 'reason'),
+                    requestKey,
                   },
                 ),
               'Inspection reviewed.',
+              'Reconciliation',
             )
           }
         >

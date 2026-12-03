@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { ApiError, api, query, type Company, type Page } from '../Projects/api'
 import type { Access } from '../Projects/project-hooks'
+import { isApprovalResult, stockApprovalMessage } from '../Approvals/approval-outcome'
 
 export const permissions = {
   register: 'inventory_stock.create',
@@ -100,6 +101,10 @@ export type Quantities = Balances & {
   availableQuantity: string
 }
 export type Stock = Quantities & {
+  pendingAdjustments?: {
+    approvalRequestId: string
+    approvalRequest: { requestedAt: string }
+  }[]
   id: string
   batch: Batch
   location: InventoryLocation
@@ -142,6 +147,8 @@ export type Movement = {
   batch: { material: { name: string; code: string; baseUnit: string } }
 }
 export type Inspection = {
+  reconciliationPending?: boolean
+  approvalRequestId?: string
   id: string
   inventoryStockId: string
   status: string
@@ -214,7 +221,8 @@ export type WorkspaceProps = {
   scope: Scope
   context: Context
   revision: number
-  change: (message: string) => void
+  change: (message: string, approvalId?: string) => void
+  clearNotice: () => void
 }
 export type StockPage = Page<Stock>
 
@@ -239,7 +247,7 @@ export function mutation(
 
 export function useInventoryForm(
   access: Access,
-  done: (message: string) => void,
+  done: (message: string, approvalId?: string) => void,
 ) {
   const [error, setError] = useState<unknown>()
   const [busy, setBusy] = useState(false)
@@ -251,6 +259,7 @@ export function useInventoryForm(
     event: FormEvent<HTMLFormElement>,
     perform: (values: FormData, key: string) => Promise<unknown>,
     message: string,
+    approvalOperation?: 'Adjustment' | 'Reconciliation',
   ) {
     event.preventDefault()
     if (pending.current) return
@@ -262,9 +271,14 @@ export function useInventoryForm(
     setBusy(true)
     setError(undefined)
     try {
-      await perform(values, attempt.current.key)
+      const result = await perform(values, attempt.current.key)
       attempt.current = undefined
-      done(message)
+      if (approvalOperation && isApprovalResult(result))
+        done(
+          stockApprovalMessage(result, approvalOperation),
+          result.approvalRequestId,
+        )
+      else done(message)
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) access.expire()
       setError(failure)

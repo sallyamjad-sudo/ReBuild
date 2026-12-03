@@ -8,12 +8,14 @@ import ProjectWorkspace from './ProjectWorkspace'
 import './projects.css'
 
 const InventoryWorkspace = lazy(() => import('../Inventory/InventoryWorkspace'))
+const ApprovalsWorkspace = lazy(() => import('../Approvals/ApprovalsWorkspace'))
 
 export default function ProjectsPage() {
   const inventory = location.pathname.startsWith('/inventory')
+  const approvals = location.pathname.startsWith('/approvals')
   useEffect(() => {
-    document.title = inventory ? 'Inventory | ReBuild' : 'Projects | ReBuild'
-  }, [inventory])
+    document.title = `${approvals ? 'Approvals' : inventory ? 'Inventory' : 'Projects'} | ReBuild`
+  }, [inventory, approvals])
   const [session, setSession] = useState(readSession)
   const [expired, setExpired] = useState(false)
   const expire = useCallback(() => {
@@ -52,16 +54,17 @@ export default function ProjectsPage() {
           <img src={logo} alt="ReBuild" />
         </a>
         <nav aria-label="ReBuild">
-          <a href="/projects" aria-current={!inventory && id !== 'map' ? 'page' : undefined}>
+          <a href="/projects" aria-current={!inventory && !approvals && id !== 'map' ? 'page' : undefined}>
             Projects
           </a>
           <a
             href="/projects/map"
-            aria-current={!inventory && id === 'map' ? 'page' : undefined}
+            aria-current={!inventory && !approvals && id === 'map' ? 'page' : undefined}
           >
             Location map
           </a>
           <a href="/inventory" aria-current={inventory ? 'page' : undefined}>Inventory</a>
+          <a href="/approvals" aria-current={approvals ? 'page' : undefined}>Approvals</a>
           <a href="/material-demand">Material demand</a>
         </nav>
         {session && (
@@ -81,7 +84,9 @@ export default function ProjectsPage() {
         )}
       </aside>
       <main className="pm-main" id="project-main">
-        {inventory ? (
+        {approvals ? (
+          <ApprovalsWorkspace access={{ session, expire }} />
+        ) : inventory ? (
           <InventoryWorkspace access={{ session, expire }} />
         ) : id === 'map' ? (
           <ProjectLocationMap access={{ session, expire }} />

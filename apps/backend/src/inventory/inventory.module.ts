@@ -8,5 +8,6 @@ import { InventoryReadService } from './inventory-read.service.js';
   imports: [AuthModule],
   controllers: [InventoryController],
   providers: [InventoryControlService, InventoryReadService],
+  exports: [InventoryControlService],
 })
 export class InventoryModule {}
