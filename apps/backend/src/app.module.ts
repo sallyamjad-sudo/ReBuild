@@ -2,6 +2,7 @@ import { TransferPurchaseOptimizationModule } from './transfer-purchase-optimiza
 
 
 import { Module } from '@nestjs/common';
+import { WhatIfSimulationModule } from './what-if-simulation/what-if-simulation.module.js';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -30,6 +31,7 @@ import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortag
     }),
     SurplusShortageModule,
     TransferPurchaseOptimizationModule,
+    WhatIfSimulationModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,

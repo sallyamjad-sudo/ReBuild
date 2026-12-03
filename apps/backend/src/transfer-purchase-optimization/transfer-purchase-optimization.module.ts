@@ -6,6 +6,7 @@ import { TransferPurchaseOptimizationService } from './transfer-purchase-optimiz
 
 @Module({
   imports: [AuthModule],
+  exports: [TransferPurchaseOptimizationService],
   controllers: [TransferPurchaseOptimizationController],
   providers: [
     TransferPurchaseOptimizationService,
