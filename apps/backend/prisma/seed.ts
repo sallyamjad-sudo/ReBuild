@@ -17,6 +17,8 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  { code: 'optimization.read', resource: 'optimization', action: 'read', description: 'Read transfer and purchase recommendations' },
+  { code: 'optimization.run', resource: 'optimization', action: 'run', description: 'Generate transfer and purchase recommendations' },
   // Surplus, Shortage & Demand permissions
   {
     code: 'surplus_shortage.read',
