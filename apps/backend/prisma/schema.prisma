@@ -50,6 +50,9 @@ model Company {
   sustainabilityMetrics SustainabilityMetric[] @relation("SustainabilityMetric_companyId")
   predictionRuns        PredictionRun[]        @relation("PredictionRun_companyId")
   documentRecords       DocumentRecord[]       @relation("DocumentRecord_companyId")
+
+  fulfillmentLocations FulfillmentLocation[]
+  fulfillmentRates     FulfillmentRate[]
 }
 
 enum ProjectStatus {
@@ -116,6 +119,8 @@ model Site {
   materialDemands    MaterialDemand[]   @relation("MaterialDemand_siteId")
 
   @@index([projectId])
+
+  fulfillmentLocation FulfillmentLocation?
 }
 
 enum WarehouseType {
@@ -141,6 +146,8 @@ model Warehouse {
 
   @@index([companyId])
   @@index([projectId])
+
+  fulfillmentLocation FulfillmentLocation?
 }
 
 // 5. InventoryLocation
@@ -166,6 +173,8 @@ model InventoryLocation {
   predictionResults                      PredictionResult[]  @relation("PredictionResult_locationId")
 
   @@index([companyId])
+
+  fulfillmentLocation FulfillmentLocation?
 }
 
 // ==========================================
@@ -241,6 +250,8 @@ model Material {
   predictionResults       PredictionResult[]       @relation("PredictionResult_materialId")
 
   @@index([categoryId])
+
+  fulfillmentRates FulfillmentRate[]
 }
 
 // 10. MaterialAttributeValue
@@ -1008,6 +1019,10 @@ model User {
   documentRecords      DocumentRecord[]      @relation("DocumentRecord_uploadedById")
 
   purchaseReceiptLines PurchaseReceiptLine[]
+
+  verifiedFulfillmentLocations FulfillmentLocation[] @relation("FulfillmentVerifier")
+  approvedSupplierQuotations   SupplierQuotation[]   @relation("QuotationApprover")
+  approvedFulfillmentRates     FulfillmentRate[]     @relation("RateApprover")
 }
 
 enum CompanyMemberStatus {
@@ -1280,6 +1295,8 @@ model Supplier {
   supplierEvaluations     SupplierEvaluation[]     @relation("SupplierEvaluation_supplierId")
 
   @@index([companyId])
+
+  fulfillmentLocations FulfillmentLocation[]
 }
 
 // 46. SupplierMaterialOffer
@@ -1302,6 +1319,8 @@ model SupplierMaterialOffer {
 
   @@index([supplierId])
   @@index([materialId])
+
+  quotations            SupplierQuotation[]
 }
 
 enum PurchaseRequestStatus {
@@ -1781,6 +1800,9 @@ model OptimizationOptionLine {
   @@index([optimizationOptionId])
   @@index([inventoryStockId])
   @@index([supplierMaterialOfferId])
+
+  supplierCommitmentId    String?                      @db.Uuid
+  supplierCommitment      SupplierQuantityCommitment?  @relation(fields: [supplierCommitmentId], references: [id], onDelete: Restrict)
 }
 
 // 64. Traceable procurement receipt lines, linked to material batches.
@@ -1802,4 +1824,102 @@ model PurchaseReceiptLine {
   @@index([purchaseOrderItemId])
   @@index([materialBatchId])
   @@index([receivedById])
+}
+
+model FulfillmentLocation {
+  id                  String              @id @default(uuid()) @db.Uuid
+  companyId           String              @db.Uuid
+  siteId              String?             @unique @db.Uuid
+  warehouseId         String?             @unique @db.Uuid
+  inventoryLocationId String?             @unique @db.Uuid
+  supplierId          String?             @db.Uuid
+  latitude            Decimal             @db.Decimal(9, 6)
+  longitude           Decimal             @db.Decimal(9, 6)
+  timeZone            String?
+  verifiedAt          DateTime?           @db.Timestamptz(3)
+  verifiedById        String?             @db.Uuid
+  revokedAt           DateTime?           @db.Timestamptz(3)
+  metadata            Json?
+  company             Company             @relation(fields: [companyId], references: [id])
+  site                Site?               @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  warehouse           Warehouse?          @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  inventoryLocation   InventoryLocation?  @relation(fields: [inventoryLocationId], references: [id], onDelete: Restrict)
+  supplier            Supplier?           @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  verifiedBy          User?               @relation("FulfillmentVerifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+  quotations          SupplierQuotation[]
+  originRates         FulfillmentRate[]   @relation("RateOrigin")
+  destinationRates    FulfillmentRate[]   @relation("RateDestination")
+
+  @@index([companyId])
+  @@index([supplierId])
+}
+
+model SupplierQuotation {
+  id                        String                       @id @default(uuid()) @db.Uuid
+  offerId                   String                       @db.Uuid
+  dispatchLocationId        String                       @db.Uuid
+  reference                 String
+  currencyCode              String                       @db.Char(3)
+  unit                      String                       @db.VarChar(30)
+  unitPrice                 Decimal                      @db.Decimal(18, 4)
+  minimumQuantity           Decimal                      @db.Decimal(18, 3)
+  handlingFee               Decimal?                     @db.Decimal(18, 2)
+  deliveryFee               Decimal?                     @db.Decimal(18, 2)
+  deliveryIncludesTransport Boolean
+  validFrom                 DateTime                     @db.Timestamptz(3)
+  validUntil                DateTime                     @db.Timestamptz(3)
+  approvedAt                DateTime?                    @db.Timestamptz(3)
+  approvedById              String?                      @db.Uuid
+  revokedAt                 DateTime?                    @db.Timestamptz(3)
+  offer                     SupplierMaterialOffer        @relation(fields: [offerId], references: [id])
+  dispatchLocation          FulfillmentLocation          @relation(fields: [dispatchLocationId], references: [id])
+  approvedBy                User?                        @relation("QuotationApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  commitments               SupplierQuantityCommitment[]
+
+  @@unique([offerId, reference])
+}
+
+model SupplierQuantityCommitment {
+  id                String                   @id @default(uuid()) @db.Uuid
+  quotationId       String                   @db.Uuid
+  reference         String
+  confirmedQuantity Decimal                  @db.Decimal(18, 3)
+  remainingQuantity Decimal                  @db.Decimal(18, 3)
+  confirmedAt       DateTime                 @db.Timestamptz(3)
+  readyAt           DateTime                 @db.Timestamptz(3)
+  expiresAt         DateTime                 @db.Timestamptz(3)
+  revokedAt         DateTime?                @db.Timestamptz(3)
+  supplierBatchRef  String?
+  quotation         SupplierQuotation        @relation(fields: [quotationId], references: [id])
+  lines             OptimizationOptionLine[]
+
+  @@unique([quotationId, reference])
+}
+
+model FulfillmentRate {
+  id                    String               @id @default(uuid()) @db.Uuid
+  companyId             String               @db.Uuid
+  materialId            String               @db.Uuid
+  originId              String?              @db.Uuid
+  destinationId         String?              @db.Uuid
+  vehicleProfile        String
+  currencyCode          String               @db.Char(3)
+  capacityQuantity      Decimal              @db.Decimal(18, 3)
+  fixedChargePerTrip    Decimal?             @db.Decimal(18, 2)
+  chargePerKilometer    Decimal?             @db.Decimal(18, 4)
+  handlingPerUnit       Decimal?             @db.Decimal(18, 4)
+  deliveryChargePerTrip Decimal?             @db.Decimal(18, 2)
+  handlingSeconds       Int?
+  effectiveFrom         DateTime             @db.Timestamptz(3)
+  effectiveUntil        DateTime?            @db.Timestamptz(3)
+  approvedAt            DateTime?            @db.Timestamptz(3)
+  approvedById          String?              @db.Uuid
+  revokedAt             DateTime?            @db.Timestamptz(3)
+  company               Company              @relation(fields: [companyId], references: [id])
+  material              Material             @relation(fields: [materialId], references: [id])
+  origin                FulfillmentLocation? @relation("RateOrigin", fields: [originId], references: [id], onDelete: Restrict)
+  destination           FulfillmentLocation? @relation("RateDestination", fields: [destinationId], references: [id], onDelete: Restrict)
+  approvedBy            User?                @relation("RateApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  @@index([companyId, materialId, effectiveFrom])
 }

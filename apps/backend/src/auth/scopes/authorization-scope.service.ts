@@ -1,9 +1,11 @@
 
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 
 import { PrismaService } from '../../prisma/prisma.service.js';
 
@@ -58,6 +60,10 @@ export class AuthorizationScopeService {
   async resolveRequestItem(
     requestItemId: string,
   ): Promise<AuthorizationScope> {
+    if (!isUUID(requestItemId)) {
+      throw new BadRequestException('Invalid material request item ID');
+    }
+
     const item =
       await this.prisma.materialRequestItem.findUnique({
         where: { id: requestItemId },
