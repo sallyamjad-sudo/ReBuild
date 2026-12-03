@@ -99,6 +99,9 @@ function setup(
     vehicleProfile: 'truck',
   });
   const db = {
+    reservation: {
+      aggregate: vi.fn().mockResolvedValue({ _sum: { quantity: null } }),
+    },
     materialRequestItem: {
       findFirst: vi.fn().mockResolvedValue({
         materialId: 'synthetic-material',

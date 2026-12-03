@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { IsDateString, IsOptional, Matches } from 'class-validator';
+import { IsDateString, Matches, ValidateIf } from 'class-validator';
 import {
   AuthorizationScopeGuard,
   ScopeResourceType,
@@ -23,7 +23,7 @@ export class CreateOptimizationDto {
   @Matches(/^[A-Z]{3}$/)
   currencyCode!: string;
 
-  @IsOptional()
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}(?:T.+(?:Z|[+-]\d{2}:\d{2}))?$/)
   deadline?: string;

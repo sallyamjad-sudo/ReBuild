@@ -286,7 +286,47 @@ export class TransferPurchaseOptimizationService {
           reasonCode: pin.reasonCode,
         });
       }
-    } // Skipped candidate warnings omit identifiers when reading saved runs.
+    }
+    // A stored route can reveal the same coordinates as its pin.
+    const storedPlans = run.parameters.plans;
+    if (Array.isArray(storedPlans)) {
+      for (const plan of storedPlans) {
+        if (
+          !plan ||
+          typeof plan !== 'object' ||
+          Array.isArray(plan) ||
+          !Array.isArray(plan.shipments)
+        ) {
+          throw new ForbiddenException(
+            'Stored route access cannot be verified',
+          );
+        }
+        for (const shipment of plan.shipments) {
+          if (
+            !shipment ||
+            typeof shipment !== 'object' ||
+            Array.isArray(shipment) ||
+            !isPoint(shipment.origin)
+          ) {
+            throw new ForbiddenException(
+              'Stored route access cannot be verified',
+            );
+          }
+          const origin = shipment.origin;
+          const authorized = mapCandidates.some(
+            (pin) =>
+              pin.type === shipment.kind &&
+              pin.sourceId === shipment.sourceId &&
+              pin.coordinates.every((value, index) => value === origin[index]),
+          );
+          if (!authorized)
+            throw new ForbiddenException(
+              'Stored route access cannot be verified',
+            );
+        }
+      }
+    }
+    // Skipped candidate warnings omit identifiers when reading saved runs.
 
     return {
       ...run.parameters,
@@ -336,6 +376,16 @@ export class TransferPurchaseOptimizationService {
       );
     }
 
+    // Matching counts active and consumed reservations as already covered.
+    const previousReservations = await this.prisma.reservation.aggregate({
+      where: { requestItemId, status: { in: ['ACTIVE', 'CONSUMED'] } },
+      _sum: { quantity: true },
+    });
+    const requiredQuantity = Prisma.Decimal.max(
+      zero,
+      item.requestedQuantity.minus(previousReservations._sum.quantity ?? zero),
+    );
+
     const destinationLocation = request.site.fulfillmentLocation;
     const destination = verifiedPoint(
       destinationLocation,
@@ -356,17 +406,25 @@ export class TransferPurchaseOptimizationService {
     const candidates: Candidate[] = [];
     const pins: StoredMapCandidate[] = [];
     const routes = new Map<string, Route | null>();
-    const match = await this.prisma.matchResult.findFirst({
-      where: {
-        requestItemId,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      },
-      orderBy: [{ executedAt: 'desc' }, { id: 'desc' }],
-      include: { matchCandidates: { orderBy: { rank: 'asc' } } },
-    });
-    if (!match) warnings.push({ code: 'MATCHING_RESULT_UNAVAILABLE' });
+    const match = requiredQuantity.gt(0)
+      ? await this.prisma.matchResult.findFirst({
+          where: {
+            requestItemId,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          orderBy: [{ executedAt: 'desc' }, { id: 'desc' }],
+          include: { matchCandidates: { orderBy: { rank: 'asc' } } },
+        })
+      : null;
+    if (!match && requiredQuantity.gt(0))
+      warnings.push({ code: 'MATCHING_RESULT_UNAVAILABLE' });
 
-    if (destination && destinationLocation && deadlineMs !== null) {
+    if (
+      requiredQuantity.gt(0) &&
+      destination &&
+      destinationLocation &&
+      deadlineMs !== null
+    ) {
       const rates = await this.prisma.fulfillmentRate.findMany({
         where: {
           companyId: scope.companyId,
@@ -721,7 +779,7 @@ export class TransferPurchaseOptimizationService {
 
     const result = optimize(
       candidates,
-      item.requestedQuantity,
+      requiredQuantity,
       deadlineMs ?? -Infinity,
       item.singleBatchOnly,
     );
@@ -783,23 +841,31 @@ export class TransferPurchaseOptimizationService {
       mapCandidates,
       comparison: ['TRANSFER', 'PURCHASE', 'MIXED'].map((category) => ({
         category,
-        status: plans.some((plan) => plan.category === category)
+        status: requiredQuantity.isZero()
+          ? 'NOT_REQUIRED'
+          : plans.some((plan) => plan.category === category)
+            ? 'FEASIBLE'
+            : warnings.length || result.limited
+              ? 'UNVERIFIED'
+              : 'INFEASIBLE',
+      })),
+      outcome: requiredQuantity.isZero()
+        ? 'NO_FULFILLMENT_REQUIRED'
+        : result.recommended
           ? 'FEASIBLE'
           : warnings.length || result.limited
             ? 'UNVERIFIED'
-            : 'INFEASIBLE',
-      })),
-      outcome: result.recommended
-        ? 'FEASIBLE'
-        : warnings.length || result.limited
-          ? 'UNVERIFIED'
-          : result.plans.PARTIAL
-            ? 'PARTIAL'
-            : 'INFEASIBLE',
-      solverStatus: result.limited ? 'LIMIT' : 'EXHAUSTED',
+            : result.plans.PARTIAL
+              ? 'PARTIAL'
+              : 'INFEASIBLE',
+      solverStatus: requiredQuantity.isZero()
+        ? 'NOT_RUN'
+        : result.limited
+          ? 'LIMIT'
+          : 'EXHAUSTED',
       currencyCode: input.currencyCode,
       destination,
-      requiredQuantity: item.requestedQuantity.toString(),
+      requiredQuantity: requiredQuantity.toString(),
       deadline: {
         input: deadline ?? null,
         timeZone: destinationLocation?.timeZone ?? null,
@@ -827,7 +893,7 @@ export class TransferPurchaseOptimizationService {
           .reduce((sum, line) => sum.plus(line.quantity), zero)
           .toString(),
         quantity: plan.quantity.toString(),
-        remaining: item.requestedQuantity.minus(plan.quantity).toString(),
+        remaining: requiredQuantity.minus(plan.quantity).toString(),
         shipments,
       })),
     };
@@ -855,7 +921,7 @@ export class TransferPurchaseOptimizationService {
             totalCost: plan.cost.toDecimalPlaces(2),
             isRecommended: plan === result.recommended,
             coveredQuantity: plan.quantity,
-            remainingQuantity: item.requestedQuantity.minus(plan.quantity),
+            remainingQuantity: requiredQuantity.minus(plan.quantity),
             transportCost: shipments
               .reduce((total, line) => total.plus(line.costs.transport), zero)
               .toDecimalPlaces(2),

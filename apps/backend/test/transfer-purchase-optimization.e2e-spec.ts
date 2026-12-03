@@ -96,6 +96,11 @@ describe('Transfer and purchase HTTP', () => {
             companyMember: { findUnique: findMembership },
             matchResult: { findFirst: vi.fn().mockResolvedValue(null) },
             optimizationRun: { create, findFirst: findRun },
+            reservation: {
+              aggregate: vi
+                .fn()
+                .mockResolvedValue({ _sum: { quantity: null } }),
+            },
           },
         },
       ],
@@ -290,4 +295,21 @@ describe('Transfer and purchase HTTP', () => {
       .expect(403);
     expect(findRun).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { currencyCode: 'SAR', deadline: null },
+    { currencyCode: "SAR' OR 1=1" },
+    { currencyCode: 'SAR', deadline: { gt: '2030-01-01' } },
+  ])(
+    'rejects malformed input before reading or writing optimization data',
+    async (body) => {
+      await request(app.getHttpServer())
+        .post(path)
+        .set('Authorization', 'Bearer ' + token)
+        .send(body)
+        .expect(400);
+      expect(findItem).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
 });
