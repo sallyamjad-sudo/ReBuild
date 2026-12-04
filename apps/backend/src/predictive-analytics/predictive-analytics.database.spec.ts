@@ -1,4 +1,5 @@
-﻿import { randomUUID } from 'node:crypto';
+import { ProjectAnalyticsService } from '../project-analytics/project-analytics.service.js';
+import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { expect, it } from 'vitest';
 import { AuthorizationService } from '../auth/authorization.service.js';
@@ -99,6 +100,18 @@ postgres(
             });
             await tx.rolePermission.create({
               data: { roleId: role.id, permissionId: permission.id },
+            });
+            const analyticsRead = await tx.permission.upsert({
+              where: { code: 'analytics.read' },
+              update: {},
+              create: {
+                code: 'analytics.read',
+                resource: 'analytics',
+                action: 'read',
+              },
+            });
+            await tx.rolePermission.create({
+              data: { roleId: role.id, permissionId: analyticsRead.id },
             });
             await tx.roleAssignment.create({
               data: {
@@ -268,6 +281,20 @@ postgres(
                 },
               ],
             });
+            const feature9 = new ProjectAnalyticsService(
+              connection,
+              new AuthorizationService(connection),
+            );
+            const analytics = await feature9.materials(user.id, project.id, {
+              materialId: material.id,
+            });
+            const forecast = await service.forecast(user.id, project.id, {
+              ...input,
+              horizonDays: '14',
+            });
+            expect(analytics.currentInventory.available.values[0]?.value).toBe(
+              forecast.materials[0].currentAvailableQuantity,
+            );
             const result = await service.anomalies(user.id, project.id, input);
             expect(result.anomalies.map(({ type }) => type)).toEqual([
               'HIGH_QUOTED_UNIT_PRICE',

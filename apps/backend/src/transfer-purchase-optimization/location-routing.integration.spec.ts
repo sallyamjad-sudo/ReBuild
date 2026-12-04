@@ -1,3 +1,6 @@
+import { ForbiddenException } from '@nestjs/common';
+import { compareRecommendations } from '../what-if-simulation/what-if-comparison.js';
+import type { SimulationOverrides } from './transfer-purchase-optimization.service.js';
 import { ConfigService } from '@nestjs/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthorizationService } from '../auth/authorization.service.js';
@@ -73,7 +76,9 @@ function setup(
     remainingQuantity: decimal(quantity),
     confirmedQuantity: decimal(quantity),
     readyAt: new Date(readyAt),
+    expiresAt: new Date('2030-01-16T00:00:00Z'),
     quotation: {
+      validUntil: new Date('2030-01-16T00:00:00Z'),
       offerId: id + '-offer',
       offer: { supplierId: id, minimumOrderQuantity: decimal(1) },
       dispatchLocation: { ...location(id, point), supplierId: id },
@@ -191,12 +196,23 @@ function setup(
       OPTIMIZATION_OSRM_PROFILE: 'truck',
     }),
   );
+  const assertPermission = vi.fn();
+  const transaction = vi.fn(async (callback) => callback(db));
   const service = new TransferPurchaseOptimizationService(
-    db as unknown as PrismaService,
-    { assertPermission: vi.fn() } as unknown as AuthorizationService,
+    { ...db, $transaction: transaction } as unknown as PrismaService,
+    { assertPermission } as unknown as AuthorizationService,
     adapter,
   );
   return {
+    db,
+    transaction,
+    assertPermission,
+    simulate: (scenarios: { name: string; overrides: SimulationOverrides }[]) =>
+      service.simulate('synthetic-request', 'synthetic-user', scope, {
+        currencyCode: 'SAR',
+        deadline,
+        scenarios,
+      }),
     run: () =>
       service.run('synthetic-request', 'synthetic-user', scope, {
         currencyCode: 'SAR',
@@ -354,5 +370,277 @@ describe('synthetic location-aware optimization through the OSRM adapter', () =>
         }),
       }),
     ]);
+  });
+});
+
+describe('what-if scenarios over one authorized synthetic snapshot', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  it('compares simultaneous and independent overrides without writing or fetching a second snapshot', async () => {
+    const { simulate, db, fetchRoute } = setup();
+    const result = await simulate([
+      { name: 'unchanged', overrides: {} },
+      {
+        name: 'higher quote',
+        overrides: { sources: [{ sourceId: 'early', unitPrice: '8' }] },
+      },
+      {
+        name: 'lower quote',
+        overrides: { sources: [{ sourceId: 'early', unitPrice: '0.555' }] },
+      },
+      {
+        name: 'higher freight',
+        overrides: {
+          sources: [
+            {
+              sourceId: 'far',
+              fixedChargePerTrip: '20',
+              chargePerKilometer: '3',
+            },
+          ],
+        },
+      },
+      {
+        name: 'reduced supply',
+        overrides: {
+          requiredQuantity: '9.001',
+          sources: [
+            { sourceId: 'far', maxQuantity: '1.111' },
+            { sourceId: 'early', maxQuantity: '1.222' },
+          ],
+        },
+      },
+      {
+        name: 'no supply',
+        overrides: {
+          sources: ['close', 'far', 'early', 'late'].map((sourceId) => ({
+            sourceId,
+            exclude: true,
+          })),
+        },
+      },
+      {
+        name: 'earlier dispatch',
+        overrides: {
+          sources: [{ sourceId: 'late', readyAt: '2030-01-15T08:00:00Z' }],
+        },
+      },
+      {
+        name: 'later dispatch',
+        overrides: {
+          sources: [{ sourceId: 'early', readyAt: '2030-01-15T12:05:00Z' }],
+        },
+      },
+    ]);
+    expect(result.baseline.plans[0]).toMatchObject({
+      category: 'MIXED',
+      totalCost: '30',
+    });
+    expect(result.scenarios[0].result).toEqual(result.baseline);
+    expect(result.scenarios[1].result.plans[0]).toMatchObject({
+      category: 'TRANSFER',
+      totalCost: '37',
+    });
+    expect(result.scenarios[2].result.plans[0]).toMatchObject({
+      category: 'MIXED',
+      totalCost: '27.11',
+    });
+    expect(result.scenarios[3].result.plans[0]).toMatchObject({
+      category: 'MIXED',
+      totalCost: '41',
+    });
+    expect(result.scenarios[4].result.plans[0]).toMatchObject({
+      category: 'PARTIAL',
+      remaining: '3.668',
+    });
+    expect(result.scenarios[5].result).toMatchObject({
+      outcome: 'INFEASIBLE',
+      plans: [],
+    });
+    expect(result.scenarios[6].result.plans[0]).toMatchObject({
+      category: 'PURCHASE',
+      totalCost: '3.5',
+    });
+    expect(result.scenarios[7].result.plans[0]).toMatchObject({
+      category: 'TRANSFER',
+    });
+    expect(
+      result.scenarios[2].result.plans[0].shipments[0].route.geometry.type,
+    ).toBe('LineString');
+    expect(db.materialRequestItem.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.inventoryStock.findMany).toHaveBeenCalledTimes(1);
+    expect(db.supplierQuantityCommitment.findMany).toHaveBeenCalledTimes(1);
+    expect(db.optimizationRun.create).not.toHaveBeenCalled();
+    expect(fetchRoute).toHaveBeenCalledTimes(4);
+    expect(
+      compareRecommendations(result.baseline, result.scenarios[0].result).cost,
+    ).toMatchObject({ absolute: '0', percentage: '0' });
+    expect(
+      compareRecommendations(result.baseline, result.scenarios[4].result).cost
+        .reason,
+    ).toBe('REQUIRED_QUANTITY_CHANGED');
+    expect(
+      compareRecommendations(result.baseline, {
+        ...result.baseline,
+        solverStatus: 'LIMIT',
+      }).cost.reason,
+    ).toBe('SEARCH_LIMIT');
+  });
+
+  it('recomputes deadlines and reports selected-source and shipment arrival changes', async () => {
+    const { simulate } = setup();
+    const { baseline, scenarios } = await simulate([
+      { name: 'tight', overrides: { deadline: '2030-01-15T08:05:00Z' } },
+      {
+        name: 'delay',
+        overrides: {
+          sources: [{ sourceId: 'early', readyAt: '2030-01-15T10:00:00Z' }],
+        },
+      },
+    ]);
+    expect(scenarios[0].result.outcome).toBe('PARTIAL');
+    expect(
+      compareRecommendations(baseline, scenarios[0].result).sources.removed,
+    ).toHaveLength(2);
+    expect(
+      compareRecommendations(baseline, scenarios[1].result).delivery
+        .completionChangeSeconds,
+    ).toBe(3600);
+  });
+
+  it.each([
+    { sources: [{ sourceId: 'unknown', exclude: true }] },
+    { sources: [{ sourceId: 'early', maxQuantity: '999' }] },
+    { sources: [{ sourceId: 'early', exclude: true, unitPrice: '1' }] },
+    {
+      sources: [
+        { sourceId: 'early', exclude: true },
+        { sourceId: 'early', maxQuantity: '1' },
+      ],
+    },
+    { sources: [{ sourceId: 'close', unitPrice: '2' }] },
+    { sources: [{ sourceId: 'early', readyAt: '2031-01-01T00:00:00Z' }] },
+  ])('rejects inconsistent overrides %j', async (overrides) => {
+    const { simulate, db } = setup();
+    await expect(
+      simulate([{ name: 'invalid', overrides }]),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.optimizationRun.create).not.toHaveBeenCalled();
+  });
+
+  it('neither routes nor exposes a denied supplier and rejects overrides of that source', async () => {
+    const { simulate, fetchRoute, assertPermission } = setup();
+    assertPermission.mockImplementation(async (_user, _permission, scope) => {
+      if (!scope.projectId) throw new ForbiddenException();
+    });
+    const { baseline } = await simulate([{ name: 'unchanged', overrides: {} }]);
+    expect(baseline.mapCandidates.map((pin) => pin.sourceId)).toEqual([
+      'close',
+      'far',
+    ]);
+    expect(fetchRoute).toHaveBeenCalledTimes(2);
+    await expect(
+      simulate([
+        {
+          name: 'denied',
+          overrides: { sources: [{ sourceId: 'early', exclude: true }] },
+        },
+      ]),
+    ).rejects.toThrow('Scenario source is unavailable');
+  });
+
+  it('keeps the solver LIMIT when a real snapshot exceeds the candidate bound', async () => {
+    const { db, simulate } = setup();
+    const [stock] = await db.inventoryStock.findMany();
+    const stocks = Array.from({ length: 201 }, (_, index) => ({
+      ...stock,
+      id: 'synthetic-stock-' + index,
+    }));
+    db.inventoryStock.findMany.mockResolvedValue(stocks);
+    db.matchResult.findFirst.mockResolvedValue({
+      id: 'synthetic-limited-match',
+      matchCandidates: stocks.map((source) => ({
+        inventoryStockId: source.id,
+        eligibleQuantity: decimal(3),
+      })),
+    });
+    const { baseline, scenarios } = await simulate([
+      { name: 'unchanged', overrides: {} },
+    ]);
+    expect(baseline).toMatchObject({
+      solverStatus: 'LIMIT',
+      outcome: 'UNVERIFIED',
+      recommendedCategory: null,
+    });
+    expect(scenarios[0].result).toEqual(baseline);
+    expect(
+      compareRecommendations(baseline, scenarios[0].result).cost,
+    ).toMatchObject({
+      comparable: false,
+      reason: 'SEARCH_LIMIT',
+      absolute: null,
+    });
+  });
+
+  it('matches an independent milliquantity oracle after simultaneous stock and freight changes', async () => {
+    const { simulate, transaction } = setup();
+    const { scenarios } = await simulate([
+      {
+        name: 'fractional transfer',
+        overrides: {
+          requiredQuantity: '0.005',
+          sources: [
+            { sourceId: 'close', maxQuantity: '0.003' },
+            {
+              sourceId: 'far',
+              maxQuantity: '0.004',
+              fixedChargePerTrip: '2.275',
+              chargePerKilometer: '0.125',
+            },
+          ],
+        },
+      },
+    ]);
+    let lowest = Infinity;
+    for (let near = 0; near <= 3; near++) {
+      for (let far = 0; far <= 4; far++) {
+        if (near + far !== 5) continue;
+        const costMills =
+          (near > 0 ? 22000 : 0) + (far > 0 ? 2275 + 10 * 125 : 0);
+        lowest = Math.min(lowest, costMills);
+      }
+    }
+    expect(scenarios[0].result.plans[0]).toMatchObject({
+      category: 'TRANSFER',
+      totalCost: new Prisma.Decimal(lowest).div(1000).toString(),
+      transferQuantity: '0.005',
+      remaining: '0',
+    });
+    expect(transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    });
+  });
+
+  it('reports when previously visible sources leave the candidate set', async () => {
+    const { simulate } = setup();
+    const { baseline, scenarios } = await simulate([
+      { name: 'no demand', overrides: { requiredQuantity: '0' } },
+    ]);
+    expect(scenarios[0].result).toMatchObject({
+      outcome: 'NO_FULFILLMENT_REQUIRED',
+      mapCandidates: [],
+    });
+    expect(
+      compareRecommendations(baseline, scenarios[0].result).candidateChanges,
+    ).toEqual(
+      baseline.mapCandidates.map(({ sourceId, type }) => ({
+        sourceId,
+        type,
+        status: 'NOT_EVALUATED',
+        reasonCode: null,
+      })),
+    );
   });
 });
