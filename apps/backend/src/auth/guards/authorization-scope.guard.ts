@@ -17,7 +17,8 @@ export const SCOPE_RESOURCE_KEY = 'scope_resource';
 export type ScopeResource =
   | 'material-request'
   | 'request-item'
-  | 'match-result';
+  | 'match-result'
+  | 'inventory-location';
 
 export const ScopeResourceType = (resource: ScopeResource) =>
   SetMetadata(SCOPE_RESOURCE_KEY, resource);
@@ -54,9 +55,11 @@ export class AuthorizationScopeGuard implements CanActivate {
       context.switchToHttp().getRequest<ScopedRequest>();
 
     const paramName =
-      resource === 'request-item'
-        ? 'requestItemId'
-        : 'id';
+  resource === 'request-item'
+    ? 'requestItemId'
+    : resource === 'inventory-location'
+      ? 'locationId'
+      : 'id';
 
     const rawId = request.params[paramName];
 
@@ -76,12 +79,17 @@ export class AuthorizationScopeGuard implements CanActivate {
         await this.scopeService.resolveRequestItem(
           rawId,
         );
-    } else {
-      request.authorizationScope =
-        await this.scopeService.resolveMatchResult(
-          rawId,
-        );
-    }
+    } else if (resource === 'inventory-location') {
+  request.authorizationScope =
+    await this.scopeService.resolveInventoryLocation(
+      rawId,
+    );
+} else {
+  request.authorizationScope =
+    await this.scopeService.resolveMatchResult(
+      rawId,
+    );
+}
 
     return true;
   }
