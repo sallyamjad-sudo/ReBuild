@@ -1,3 +1,7 @@
+import { ProjectAnalyticsModule } from './project-analytics/project-analytics.module.js';
+import { ProjectFulfillmentModule } from './project-fulfillment/project-fulfillment.module.js';
+import { TransferPurchaseOptimizationModule } from './transfer-purchase-optimization/transfer-purchase-optimization.module.js';
+
 
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -19,12 +23,17 @@ import { ProjectAllocationsModule } from './project-allocations/project-allocati
 import { ReservationsModule } from './reservations/reservations.module.js';
 import { MaterialRequestsModule } from './material-requests/material-requests.module.js';
 import { MaterialMatchingModule } from './material-matching/material-matching.module.js';
+import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortage.module.js';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+    SurplusShortageModule,
+    TransferPurchaseOptimizationModule,
+    ProjectFulfillmentModule,
+    ProjectAnalyticsModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,

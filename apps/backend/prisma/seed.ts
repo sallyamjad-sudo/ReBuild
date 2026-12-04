@@ -17,6 +17,32 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  { code: 'boq.read', resource: 'boq', action: 'read', description: 'read boq records' },
+  { code: 'boq.write', resource: 'boq', action: 'write', description: 'write boq records' },
+  { code: 'boq.approve', resource: 'boq', action: 'approve', description: 'approve boq records' },
+  { code: 'procurement.read', resource: 'procurement', action: 'read', description: 'read procurement records' },
+  { code: 'procurement.write', resource: 'procurement', action: 'write', description: 'write procurement records' },
+  { code: 'procurement.approve', resource: 'procurement', action: 'approve', description: 'approve procurement records' },
+  { code: 'procurement.order', resource: 'procurement', action: 'order', description: 'order procurement records' },
+  { code: 'procurement.issue', resource: 'procurement', action: 'issue', description: 'issue procurement records' },
+  { code: 'documents.read', resource: 'documents', action: 'read', description: 'read documents records' },
+  { code: 'documents.write', resource: 'documents', action: 'write', description: 'write documents records' },
+  { code: 'analytics.read', resource: 'analytics', action: 'read', description: 'Read project analytics' },
+  { code: 'optimization.read', resource: 'optimization', action: 'read', description: 'Read transfer and purchase recommendations' },
+  { code: 'optimization.run', resource: 'optimization', action: 'run', description: 'Generate transfer and purchase recommendations' },
+  // Surplus, Shortage & Demand permissions
+  {
+    code: 'surplus_shortage.read',
+    resource: 'surplus_shortage',
+    action: 'read',
+    description: 'View surplus and shortage assessments',
+  },
+  {
+    code: 'surplus_shortage.create',
+    resource: 'surplus_shortage',
+    action: 'create',
+    description: 'Create surplus and shortage assessments',
+  },
   // Material Requests permissions
   {
     code: 'material_requests.read',
