@@ -26,3 +26,7 @@ Comparison accepts `materialId` (UUID), `requiredQuantity` (positive decimal str
 ## Tests
 
 Run `npm test -- src/supplier-intelligence/supplier-intelligence.service.spec.ts` and `npm run test:e2e -- test/supplier-intelligence.e2e-spec.ts`. Tests use synthetic fixtures and Prisma doubles. HTTP tests use the actual app, JWT guard, and authorization service. PostgreSQL and routing services are not needed.
+
+### Live PostgreSQL regression
+
+Set the authorized local QA connection in the test process only, set RUN_FEATURE8_DB_INTEGRATION=1, and run npm test -- src/supplier-intelligence/supplier-intelligence.database.spec.ts. The test checks the expected loopback address, database, role, and cluster before creating synthetic rows. It executes the real services in a transaction that always rolls back. It compares row counts and content fingerprints before and after service calls and after rollback. Use only the explicitly approved isolated Feature 7 QA instance with an up-to-date schema.
