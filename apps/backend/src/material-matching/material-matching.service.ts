@@ -1,584 +1,285 @@
-import { AuthorizationService } from '../auth/authorization.service.js';
-import { isExpired } from '../inventory/inventory-quantities.js';
-import { stockLocationFilters } from '../inventory-locations/inventory-location-scope.js';
-import { assertProjectOperation, databaseCode } from '../projects/project-policy.js';
-
 import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
+  BadRequestException, ConflictException, Injectable, NotFoundException,
 } from '@nestjs/common';
+import { AuthorizationService } from '../auth/authorization.service.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { stockLocationFilters } from '../inventory-locations/inventory-location-scope.js';
+import { databaseCode } from '../projects/project-policy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  authorizeDestination, discoverAlternatives, eligibleExactStock, fingerprint, loadMatchingContext,
+  loadMatchingItem, type MatchingContext,
+} from './matching-eligibility.js';
+import {
+  algorithmVersion, daysToExpiry, distanceKm, rankAndAllocate, resultTtlMs, scoreCandidate,
+  scoringVersion, scoringWeights, type LocationPriority, type MatchingMode,
+} from './matching-scoring.js';
+import { cosine, SemanticMatchingProvider } from './semantic-matching.provider.js';
+import { substitutionRules } from './substitution-policy.js';
+import { semanticText } from './technical-requirements.js';
 
-type Candidate = {
-  inventoryStockId: string;
-  eligibleQuantity: Prisma.Decimal;
-  proposedQuantity: Prisma.Decimal;
-  matchScore: number;
-  sameSite: boolean;
-  sourceType: string;
-  batchCode: string;
-  expiresAt: Date | null;
-  explanation: Record<string, string | number | boolean | null>;
-};
+const candidateDetails = {
+  include: {
+    inventoryStock: {
+      select: {
+        id: true,
+        batchId: true, locationId: true, usableQuantity: true, damagedQuantity: true, quarantinedQuantity: true, updatedAt: true,
+        batch: { include: { material: true } },
+        location: { include: {
+          site: { include: { project: { select: { id: true, name: true } } } },
+          warehouse: { include: { project: { select: { id: true, name: true } } } },
+        } },
+      },
+    },
+  },
+  orderBy: { rank: 'asc' },
+} satisfies Prisma.MatchResult$matchCandidatesArgs;
+
+type ExactStock = Awaited<ReturnType<typeof eligibleExactStock>>;
+type Alternatives = Awaited<ReturnType<typeof discoverAlternatives>>;
+type Snapshot = { context: MatchingContext; stocks: ExactStock; alternatives: Alternatives; now: Date };
+type Inference = { similarities?: Map<string, number>; signature?: string; reason?: string; elapsedMs: number };
+
+function validateId(id: string) {
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    throw new BadRequestException('Invalid UUID');
+  }
+}
+
+function inputs(snapshot: Snapshot) {
+  const requested = semanticText(snapshot.context.item.material);
+  const description = snapshot.context.technical.requirements?.description;
+  return [description ? description + '\n' + requested : requested,
+    requested, ...snapshot.alternatives.map(({ material }) => semanticText(material))];
+}
 
 @Injectable()
 export class MaterialMatchingService {
-  private readonly algorithmVersion = '1.0.0';
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auth: AuthorizationService,
+    private readonly semantic: SemanticMatchingProvider,
+  ) {}
 
-  constructor(private readonly prisma: PrismaService, private readonly auth: AuthorizationService) {}
-
-  private validateId(id: string): string {
-  const uuidRegex =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-
-
-  if (typeof id !== 'string' || !uuidRegex.test(id)) {
-    throw new BadRequestException('Invalid UUID');
-  }
-
-  return id;
-}
-
-
-private positive(value: Prisma.Decimal): Prisma.Decimal {
-  return value.gt(0) ? value : new Prisma.Decimal(0);
-}
-
-  private async transaction<T>(
-    work: (tx: Prisma.TransactionClient) => Promise<T>,
-  ): Promise<T> {
+  private async transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        return await this.prisma.$transaction(work, {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        });
+        return await this.prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
       } catch (error: unknown) {
-        if (
-          databaseCode(error, 'P2034')
-        ) {
-          if (attempt < 2) continue;
-
-          throw new ConflictException(
-            'Concurrent inventory change. Please retry',
-          );
-        }
-
-        throw error;
+        if (!databaseCode(error, 'P2034')) throw error;
+        if (attempt === 2) throw new ConflictException('Concurrent inventory change. Run matching again.');
       }
     }
-
     throw new ConflictException('Matching could not be completed');
   }
 
-  async runMatching(requestItemId: string, actor: string) {
-    this.validateId(requestItemId);
+  private async snapshot(tx: Prisma.TransactionClient, id: string, actor: string): Promise<Snapshot> {
+    const context = await loadMatchingContext(tx, this.auth, actor, await loadMatchingItem(tx, id), 'run');
+    const now = new Date();
+    const [stocks, alternatives] = context.demand.gt(0)
+      ? await Promise.all([eligibleExactStock(tx, context, now), discoverAlternatives(tx, context, now)])
+      : [[], []];
+    return { context, stocks, alternatives, now };
+  }
 
-    return this.transaction(async (tx) => {
-      const item = await tx.materialRequestItem.findUnique({
-        where: { id: requestItemId },
-        include: {
-          request: true,
-          material: true,
-        },
-      });
-
-      if (!item) {
-        throw new NotFoundException('Material request item not found');
-      }
-
-      if (
-        item.request.status !== 'SUBMITTED' &&
-        item.request.status !== 'PARTIALLY_FULFILLED'
-      ) {
-        throw new ConflictException(
-          'Material request must be submitted before matching',
-        );
-      }
-
-      if (!item.material.isActive) {
-        throw new BadRequestException('Requested material is inactive');
-      }
-
-      if (item.unit !== item.material.baseUnit) {
-        throw new BadRequestException(
-          'Request unit must match the material base unit',
-        );
-      }
-
-      if (item.technicalRequirements !== null) {
-        throw new BadRequestException(
-          'Technical requirements need a dedicated validation rule before automatic matching',
-        );
-      }
-
-      const project = await tx.project.findUnique({
-        where: { id: item.request.projectId },
-      });
-
-      const site = await tx.site.findUnique({
-        where: { id: item.request.siteId },
-      });
-
-      if (
-        !project ||
-        project.companyId !== item.request.companyId ||
-        !site ||
-        site.projectId !== project.id ||
-        site.status !== 'ACTIVE'
-      ) {
-        throw new BadRequestException(
-          'Request project or site is invalid or inactive',
-        );
-      }
-
-      await this.auth.assertPermission(actor, 'material_matching.run', {
-        companyId: project.companyId, projectId: project.id, siteId: site.id,
-      }, tx);
-      assertProjectOperation(project, 'initiate');
-      const sourceScopes = stockLocationFilters(await this.auth.grants(actor, ['reservation.create'], tx, project.companyId));
-
-      const previousReservations = await tx.reservation.aggregate({
-        where: {
-          requestItemId,
-          status: { in: ['ACTIVE', 'CONSUMED'] },
-        },
-        _sum: { quantity: true },
-      });
-
-      const alreadyCovered =
-        previousReservations._sum.quantity ??
-        new Prisma.Decimal(0);
-
-      const remainingDemand = this.positive(
-        item.requestedQuantity.minus(alreadyCovered),
-      );
-
-      const stocks = sourceScopes.length ? await tx.inventoryStock.findMany({
-        where: {
-          batch: {
-            materialId: item.materialId,
-            isActive: true,
-            material: { isActive: true, category: { isActive: true } },
-            AND: [{ OR: [{ ownerCompanyId: null }, { ownerCompanyId: project.companyId }] }],
-            OR: [{ supplierId: null }, { supplier: { companyId: project.companyId, status: 'ACTIVE' } }],
-          },
-          location: {
-            AND: [{ OR: sourceScopes }],
-            companyId: item.request.companyId,
-            isActive: true,
-            OR: [
-              { warehouseId: null, site: { status: 'ACTIVE', project: { companyId: project.companyId, status: 'ACTIVE' } } },
-              { siteId: null, warehouse: { companyId: project.companyId, isActive: true, warehouseType: 'CENTRAL', projectId: null } },
-              { siteId: null, warehouse: { companyId: project.companyId, isActive: true, warehouseType: 'PROJECT',
-                project: { companyId: project.companyId, status: 'ACTIVE' } } },
-            ],
-          },
-          usableQuantity: { gt: 0 },
-        },
-        include: {
-          batch: true,
-          location: {
-            include: {
-              site: true,
-              warehouse: true,
-            },
-          },
-        },
-      }) : [];
-
+  private async infer(id: string, actor: string): Promise<Inference> {
+    const snapshot = await this.transaction(async (tx) => {
+      const context = await loadMatchingContext(tx, this.auth, actor, await loadMatchingItem(tx, id), 'run');
       const now = new Date();
-      const candidates: Candidate[] = [];
+      const alternatives = context.demand.gt(0) ? await discoverAlternatives(tx, context, now) : [];
+      return { context, stocks: [], alternatives, now };
+    });
+    if (snapshot.context.demand.eq(0)) return { reason: 'Demand is already covered', elapsedMs: 0 };
+    const start = performance.now();
+    const texts = inputs(snapshot);
+    try {
+      const [query, ...vectors] = await this.semantic.embed(texts);
+      const materialIds = [snapshot.context.item.materialId, ...snapshot.alternatives.map(({ material }) => material.id)];
+      return {
+        signature: fingerprint(texts),
+        similarities: new Map(materialIds.map((materialId, index) => [materialId, cosine(query, vectors[index])])),
+        elapsedMs: Math.round(performance.now() - start),
+      };
+    } catch (error: unknown) {
+      return { reason: error instanceof Error ? error.message : 'Local AI inference failed',
+        elapsedMs: Math.round(performance.now() - start) };
+    }
+  }
 
-      for (const stock of stocks) {
-        if (isExpired(stock.batch.expiresAt, now)) {
-          continue;
-        }
+  private recommend(snapshot: Snapshot, requestedMode: MatchingMode, inference?: Inference, snapshotMs = 0) {
+    const start = performance.now();
+    const { context, stocks, alternatives, now } = snapshot;
+    const { item, site, demand, alreadyCovered } = context;
+    const similarities = inference?.signature === fingerprint(inputs(snapshot)) ? inference?.similarities : undefined;
+    const actualMode = similarities ? 'AI_ASSISTED' : 'STANDARD';
+    const fallbackReason = requestedMode === 'AI_ASSISTED' && !similarities
+      ? inference?.reason ?? 'Material text changed during inference. Run matching again.' : null;
+    const { candidates, remaining, selectedBatchId } = rankAndAllocate(stocks.map((entry) => {
+      const { stock, technical, eligibleQuantity, free, ownAvailable } = entry;
+      const { location, batch } = stock;
+      let priority: LocationPriority = 'OTHER_LOCATION';
+      if (location.siteId === site.id) priority = 'SAME_SITE';
+      else if (location.warehouse?.projectId === item.request.projectId) priority = 'PROJECT_WAREHOUSE';
+      else if (location.site?.projectId === item.request.projectId) priority = 'SAME_PROJECT_SITE';
+      else if (location.warehouse?.warehouseType === 'CENTRAL') priority = 'CENTRAL_WAREHOUSE';
+      const distance = distanceKm(site, location.site ?? location.warehouse);
+      const similarity = similarities?.get(item.materialId) ?? null;
+      const result = scoreCandidate({ mode: actualMode, preference: technical.preference, exact: true,
+        eligible: eligibleQuantity, demand, location: priority, distance,
+        daysToExpiry: daysToExpiry(batch.expiresAt, now), cosine: similarity });
+      return {
+        inventoryStockId: stock.id, batchId: stock.batchId, eligibleQuantity, stock,
+        expiresAt: batch.expiresAt, matchScore: new Prisma.Decimal(result.score),
+        explanation: {
+          materialMatch: 'EXACT', locationMatch: priority, batchCode: batch.batchCode,
+          availableWithoutAllocation: free.toString(), availableFromProjectAllocations: ownAvailable.toString(),
+          technicalRequirementsChecked: true, mandatoryTechnicalPassed: technical.compatible,
+          technicalChecks: technical.checks, softPreference: technical.preference,
+          distanceKm: distance, distanceVerified: distance !== null, semanticCosine: similarity,
+          scoreBreakdown: result.breakdown, technicalEvidence: entry.technicalEvidence, stockEvidence: entry.evidence,
+        },
+      };
+    }), demand, item.singleBatchOnly);
+    const coverage = demand.minus(remaining);
+    const covered = demand.eq(0);
+    const status = covered ? 'ALREADY_COVERED' as const : remaining.eq(0) ? 'FULL_MATCH' as const
+      : coverage.gt(0) ? 'PARTIAL_MATCH' as const : 'NO_MATCH' as const;
 
-        if (
-          stock.location.site &&
-          stock.location.site.status !== 'ACTIVE'
-        ) {
-          continue;
-        }
+    const rules = alternatives.length ? substitutionRules().filter((rule) =>
+      rule.companyId === item.request.companyId && rule.requestedCode === item.material.code) : [];
+    const advisoryAlternatives = alternatives.map(({ material, technical }) => {
+      const rule = rules.find((entry) => entry.alternativeCode === material.code);
+      const classification = !technical.compatible ? 'TECHNICALLY_INCOMPATIBLE'
+        : rule ? 'PERMITTED_ALTERNATIVE' : 'AUTHORIZATION_REQUIRED';
+      const reason = !technical.compatible ? 'Mandatory technical specifications did not pass.'
+        : rule ? 'Advisory only. Current reservation and fulfillment contracts require the exact requested material.'
+          : 'A company substitution policy must explicitly permit this material pair.';
+      return { materialId: material.id, name: material.name, code: material.code,
+        unit: material.baseUnit, classification, reason, policyReference: technical.compatible ? rule?.reference ?? null : null,
+        mandatoryTechnicalPassed: technical.compatible, technicalChecks: technical.checks,
+        softPreference: technical.preference, semanticCosine: similarities?.get(material.id) ?? null };
+    }).sort((a, b) => Number(b.mandatoryTechnicalPassed) - Number(a.mandatoryTechnicalPassed) ||
+      (b.semanticCosine ?? 0) - (a.semanticCosine ?? 0) ||
+      b.softPreference - a.softPreference || a.code.localeCompare(b.code));
+    const metadata = {
+      requestedMode, actualMode, fallbackReason, scoringVersion, weights: scoringWeights[actualMode],
+      model: requestedMode === 'AI_ASSISTED' ? this.semantic.status() : null,
+      originalRequestedQuantity: item.requestedQuantity.toString(), alreadyCoveredQuantity: alreadyCovered.toString(),
+      coveragePercentage: covered ? 100 : coverage.div(demand).mul(100).toDecimalPlaces(2).toNumber(),
+      selectedBatchId, requestEvidence: context.requestEvidence, inferenceMs: inference?.elapsedMs ?? 0,
+      executionMs: Math.round(performance.now() - start + snapshotMs + (inference?.elapsedMs ?? 0)),
+    };
+    return {
+      id: null, requestItemId: item.id, algorithmVersion, status, requestedQuantity: demand,
+      proposedCoveredQuantity: coverage, remainingQuantity: remaining, executedAt: now,
+      expiresAt: covered ? null : new Date(now.getTime() + resultTtlMs), metadata,
+      matchCandidates: candidates.map(({ stock, batchId, expiresAt: _expiresAt, ...row }) => ({
+        ...row, inventoryStock: { id: stock.id, batch: stock.batch, location: stock.location,
+          batchId, locationId: stock.locationId, usableQuantity: stock.usableQuantity, damagedQuantity: stock.damagedQuantity,
+          quarantinedQuantity: stock.quarantinedQuantity, updatedAt: stock.updatedAt },
+      })),
+      advisoryAlternatives,
+    };
+  }
 
-        if (
-          stock.location.warehouse &&
-          !stock.location.warehouse.isActive
-        ) {
-          continue;
-        }
-
-        const allocations = await tx.projectAllocation.findMany({
-          where: { inventoryStockId: stock.id, quantity: { gt: 0 } },
-          include: {
-            reservations: {
-              where: { status: 'ACTIVE' },
-            },
-          },
-        });
-
-        let allocatedTotal = new Prisma.Decimal(0);
-        let projectAllocationAvailable = new Prisma.Decimal(0);
-
-        for (const allocation of allocations) {
-          allocatedTotal = allocatedTotal.plus(
-            allocation.quantity,
-          );
-
-          if (allocation.projectId === item.request.projectId) {
-            const reserved = allocation.reservations.reduce(
-              (sum, reservation) =>
-                sum.plus(reservation.quantity),
-              new Prisma.Decimal(0),
-            );
-
-            projectAllocationAvailable =
-              projectAllocationAvailable.plus(
-                this.positive(
-                  allocation.quantity.minus(reserved),
-                ),
-              );
-          }
-        }
-
-        const unallocatedReservations =
-          await tx.reservation.aggregate({
-            where: {
-              inventoryStockId: stock.id,
-              projectAllocationId: null,
-              status: 'ACTIVE',
-            },
-            _sum: { quantity: true },
-          });
-
-        const unallocatedReserved =
-          unallocatedReservations._sum.quantity ??
-          new Prisma.Decimal(0);
-
-        const freelyAvailable = this.positive(
-          stock.usableQuantity
-            .minus(allocatedTotal)
-            .minus(unallocatedReserved),
-        );
-
-        const allActiveReservations =
-          await tx.reservation.aggregate({
-            where: {
-              inventoryStockId: stock.id,
-              status: 'ACTIVE',
-            },
-            _sum: { quantity: true },
-          });
-
-        const activelyReserved =
-          allActiveReservations._sum.quantity ??
-          new Prisma.Decimal(0);
-
-        const eligibleQuantity = Prisma.Decimal.min(
-          this.positive(
-            stock.usableQuantity.minus(activelyReserved),
-          ),
-          freelyAvailable.plus(projectAllocationAvailable),
-        );
-
-        if (eligibleQuantity.lte(0)) {
-          continue;
-        }
-
-        if (item.singleBatchOnly && stock.batchId !== stocks
-          .filter((entry) => entry.batchId === stock.batchId)[0]?.batchId) {
-          continue;
-        }
-
-        const sameSite =
-          stock.location.siteId === item.request.siteId;
-
-        const sameProjectWarehouse =
-          stock.location.warehouse?.projectId ===
-          item.request.projectId;
-
-        // Explainable score (0-100):
-        // 50: exact material + valid usable stock
-        // 25: same site
-        // 15: warehouse assigned to same project
-        // 10: enough stock to cover remaining demand
-        const score =
-          50 +
-          (sameSite ? 25 : 0) +
-          (sameProjectWarehouse ? 15 : 0) +
-          (eligibleQuantity.gte(remainingDemand) ? 10 : 0);
-
-        candidates.push({
-          inventoryStockId: stock.id,
-          eligibleQuantity,
-          proposedQuantity: new Prisma.Decimal(0),
-          matchScore: score,
-          sameSite,
-          sourceType: sameSite
-            ? 'SAME_SITE'
-            : sameProjectWarehouse
-              ? 'PROJECT_WAREHOUSE'
-              : 'OTHER_COMPANY_LOCATION',
-          batchCode: stock.batch.batchCode,
-          expiresAt: stock.batch.expiresAt,
-          explanation: {
-            materialMatch: 'EXACT',
-            locationMatch: sameSite
-              ? 'SAME_SITE'
-              : sameProjectWarehouse
-                ? 'PROJECT_WAREHOUSE'
-                : 'OTHER_LOCATION',
-            batchCode: stock.batch.batchCode,
-            eligibleQuantity: eligibleQuantity.toString(),
-            availableWithoutAllocation:
-              freelyAvailable.toString(),
-            availableFromProjectAllocations:
-              projectAllocationAvailable.toString(),
-            expiresAt: stock.batch.expiresAt
-              ? stock.batch.expiresAt.toISOString()
-              : null,
-            expiryVerified: stock.batch.expiresAt !== null,
-            scoreMaterial: 50,
-            scoreSameSite: sameSite ? 25 : 0,
-            scoreProjectWarehouse: sameProjectWarehouse ? 15 : 0,
-            scoreQuantity:
-              eligibleQuantity.gte(remainingDemand) ? 10 : 0,
-            technicalRequirementsChecked: false,
-            distanceVerified: false,
-          },
-        });
-      }
-
-      // Rank candidates by score, available quantity, and expiry.
-      candidates.sort((a, b) => {
-        if (a.matchScore !== b.matchScore) {
-          return b.matchScore - a.matchScore;
-        }
-
-        const quantityOrder =
-          b.eligibleQuantity.comparedTo(a.eligibleQuantity);
-
-        if (quantityOrder !== 0) {
-          return quantityOrder;
-        }
-
-        const expiryA =
-          a.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
-        const expiryB =
-          b.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
-
-        if (expiryA !== expiryB) {
-          return expiryA - expiryB;
-        }
-
-        return a.inventoryStockId.localeCompare(
-          b.inventoryStockId,
-        );
-      });
-
-      const stockBatchMap = new Map(
-        stocks.map((stock) => [stock.id, stock.batchId]),
-      );
-
-      let selectedBatchId: string | null = null;
-
-      if (item.singleBatchOnly) {
-        const batchGroups = new Map<
-          string,
-          {
-            totalQuantity: Prisma.Decimal;
-            bestScore: number;
-          }
-        >();
-
-        for (const candidate of candidates) {
-          const batchId = stockBatchMap.get(
-            candidate.inventoryStockId,
-          );
-
-          if (!batchId) continue;
-
-          const existing = batchGroups.get(batchId);
-
-          if (existing) {
-            existing.totalQuantity = existing.totalQuantity.plus(
-              candidate.eligibleQuantity,
-            );
-            existing.bestScore = Math.max(
-              existing.bestScore,
-              candidate.matchScore,
-            );
-          } else {
-            batchGroups.set(batchId, {
-              totalQuantity: candidate.eligibleQuantity,
-              bestScore: candidate.matchScore,
-            });
-          }
-        }
-
-        const rankedBatches = [...batchGroups.entries()].sort(
-          ([idA, a], [idB, b]) => {
-            const coverageA = Prisma.Decimal.min(
-              a.totalQuantity,
-              remainingDemand,
-            );
-            const coverageB = Prisma.Decimal.min(
-              b.totalQuantity,
-              remainingDemand,
-            );
-
-            const coverageOrder = coverageB.comparedTo(coverageA);
-
-            if (coverageOrder !== 0) {
-              return coverageOrder;
-            }
-
-            if (a.bestScore !== b.bestScore) {
-              return b.bestScore - a.bestScore;
-            }
-
-            return idA.localeCompare(idB);
-          },
-        );
-
-        selectedBatchId = rankedBatches[0]?.[0] ?? null;
-      }
-
-      let remaining = remainingDemand;
-
-      for (const candidate of candidates) {
-        if (remaining.lte(0)) break;
-
-        if (item.singleBatchOnly) {
-          const candidateBatchId = stockBatchMap.get(
-            candidate.inventoryStockId,
-          );
-
-          if (candidateBatchId !== selectedBatchId) {
-            continue;
-          }
-        }
-
-        const proposedQuantity = Prisma.Decimal.min(
-          remaining,
-          candidate.eligibleQuantity,
-        );
-
-        if (proposedQuantity.gt(0)) {
-          candidate.proposedQuantity = proposedQuantity;
-          remaining = remaining.minus(proposedQuantity);
-        }
-      }
-
-      const proposedCoveredQuantity =
-        remainingDemand.minus(remaining);
-
-      const status =
-        remainingDemand.eq(0) || remaining.eq(0)
-          ? 'FULL_MATCH'
-          : proposedCoveredQuantity.gt(0)
-            ? 'PARTIAL_MATCH'
-            : 'NO_MATCH';
-
-      return tx.matchResult.create({
+  async runMatching(requestItemId: string, actor: string, mode: MatchingMode = 'STANDARD') {
+    validateId(requestItemId);
+    if (mode !== 'STANDARD' && mode !== 'AI_ASSISTED') throw new BadRequestException('Invalid matching mode');
+    const inference = mode === 'AI_ASSISTED' ? await this.infer(requestItemId, actor) : undefined;
+    return this.transaction(async (tx) => {
+      const start = performance.now();
+      const snapshot = await this.snapshot(tx, requestItemId, actor);
+      const recommendation = this.recommend(snapshot, mode, inference, performance.now() - start);
+      const { status, matchCandidates, advisoryAlternatives, id: _id, ...result } = recommendation;
+      if (status === 'ALREADY_COVERED') return recommendation;
+      const stored = await tx.matchResult.create({
         data: {
-          requestItemId,
-          algorithmVersion: this.algorithmVersion,
-          status,
-          requestedQuantity: remainingDemand,
-          proposedCoveredQuantity,
-          remainingQuantity: remaining,
-          executedAt: new Date(),
-          matchCandidates: {
-            create: candidates.map((candidate, index) => ({
-              inventoryStockId: candidate.inventoryStockId,
-              eligibleQuantity: candidate.eligibleQuantity,
-              proposedQuantity: candidate.proposedQuantity,
-              matchScore: new Prisma.Decimal(candidate.matchScore),
-              rank: index + 1,
-              explanation: candidate.explanation,
-            })),
-          },
+          ...result, status,
+          matchCandidates: { create: matchCandidates.map(({ inventoryStock: _inventoryStock, ...row }) => row) },
         },
-        include: {
-          matchCandidates: {
-            include: {
-              inventoryStock: {
-                include: {
-                  batch: { include: { material: true } },
-                  location: {
-                    include: {
-                      site: true,
-                      warehouse: true,
-                    },
-                  },
-                },
-              },
-            },
-            orderBy: { rank: 'asc' },
-          },
-        },
+        include: { matchCandidates: candidateDetails, matchConfirmation: true },
       });
+      return { ...stored, advisoryAlternatives };
     });
   }
 
-  async findAll(requestItemId: string, actor: string) {
-    this.validateId(requestItemId);
+  async compare(requestItemId: string, actor: string) {
+    validateId(requestItemId);
+    const inference = await this.infer(requestItemId, actor);
+    return this.transaction(async (tx) => {
+      const start = performance.now();
+      const snapshot = await this.snapshot(tx, requestItemId, actor);
+      const duration = performance.now() - start;
+      return { standard: this.recommend(snapshot, 'STANDARD', undefined, duration),
+        aiAssisted: this.recommend(snapshot, 'AI_ASSISTED', inference, duration) };
+    });
+  }
 
-    const stockAccess = await this.resultSourceAccess(actor);
-    return this.prisma.matchResult.findMany({
-      where: { requestItemId, matchCandidates: stockAccess },
-      include: {
-        matchCandidates: {
-          orderBy: { rank: 'asc' },
-        },
+  async aiStatus(requestItemId: string, actor: string) {
+    validateId(requestItemId);
+    const item = await loadMatchingItem(this.prisma, requestItemId);
+    await authorizeDestination(this.prisma, this.auth, actor, item, 'run');
+    return this.semantic.status();
+  }
+
+  async workspaceContext(actor: string) {
+    const grants = await this.auth.grants(actor, [
+      'material_requests.read', 'material_requests.create', 'material_requests.update', 'material_requests.submit',
+      'material_matching.read', 'material_matching.run', 'material_matching.confirm',
+    ]);
+    const destinations = await this.prisma.site.findMany({
+      where: { OR: grants.map((grant) => ({
+        id: grant.siteId, project: { companyId: grant.companyId, id: grant.projectId },
+      })) },
+      select: {
+        id: true, name: true, status: true,
+        project: { select: { id: true, name: true, status: true, company: { select: { id: true, name: true } } } },
       },
-      orderBy: { executedAt: 'desc' },
+      orderBy: [{ project: { name: 'asc' } }, { name: 'asc' }, { id: 'asc' }],
+    });
+    return destinations.map((site) => ({
+      ...site, capabilities: [...new Set(grants.filter((grant) =>
+        grant.companyId === site.project.company.id &&
+        (!grant.projectId || grant.projectId === site.project.id) && (!grant.siteId || grant.siteId === site.id),
+      ).map((grant) => grant.code))],
+    }));
+  }
+
+  async findAll(requestItemId: string, actor: string) {
+    validateId(requestItemId);
+    return this.transaction(async (tx) => {
+      const item = await loadMatchingItem(tx, requestItemId);
+      await authorizeDestination(tx, this.auth, actor, item, 'read');
+      const stockAccess = await this.resultSourceAccess(tx, actor, item.request.companyId);
+      return tx.matchResult.findMany({
+        where: { requestItemId, matchCandidates: stockAccess },
+        include: { matchCandidates: candidateDetails, matchConfirmation: true },
+        orderBy: [{ executedAt: 'desc' }, { id: 'desc' }],
+      });
     });
   }
 
   async findOne(id: string, actor: string) {
-    this.validateId(id);
-
-    const stockAccess = await this.resultSourceAccess(actor);
-    const result = await this.prisma.matchResult.findFirst({
-      where: { id, matchCandidates: stockAccess },
-      include: {
-        requestItem: true,
-        matchCandidates: {
-          include: {
-            inventoryStock: {
-              include: {
-                batch: { include: { material: true } },
-                location: {
-                  include: {
-                    site: true,
-                    warehouse: true,
-                  },
-                },
-              },
-            },
-          },
-          orderBy: { rank: 'asc' },
-        },
-      },
+    validateId(id);
+    return this.transaction(async (tx) => {
+      const reference = await tx.matchResult.findUnique({ where: { id }, select: { requestItemId: true } });
+      if (!reference) throw new NotFoundException('Matching result not found');
+      const item = await loadMatchingItem(tx, reference.requestItemId);
+      await authorizeDestination(tx, this.auth, actor, item, 'read');
+      const stockAccess = await this.resultSourceAccess(tx, actor, item.request.companyId);
+      const result = await tx.matchResult.findFirst({
+        where: { id, matchCandidates: stockAccess },
+        include: { requestItem: true, matchCandidates: candidateDetails, matchConfirmation: true },
+      });
+      if (!result) throw new NotFoundException('Matching result not found');
+      return result;
     });
-
-    if (!result) {
-      throw new NotFoundException('Matching result not found');
-    }
-
-    return result;
   }
 
-  private async resultSourceAccess(actor: string): Promise<Prisma.MatchCandidateListRelationFilter> {
-    const scopes = stockLocationFilters(await this.auth.grants(actor, ['inventory_stock.read', 'reservation.create']));
-    return scopes.length
-      ? { every: { inventoryStock: { location: { OR: scopes } } } }
-      : { none: {} };
+  private async resultSourceAccess(tx: Prisma.TransactionClient, actor: string, companyId: string) {
+    const scopes = stockLocationFilters(await this.auth.grants(actor, ['inventory_stock.read', 'reservation.create'], tx, companyId));
+    return (scopes.length
+      ? { every: { inventoryStock: { location: { companyId, OR: scopes } } } }
+      : { none: {} }) satisfies Prisma.MatchCandidateListRelationFilter;
   }
 }

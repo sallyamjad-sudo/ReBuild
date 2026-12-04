@@ -9,13 +9,15 @@ import './projects.css'
 
 const InventoryWorkspace = lazy(() => import('../Inventory/InventoryWorkspace'))
 const ApprovalsWorkspace = lazy(() => import('../Approvals/ApprovalsWorkspace'))
+const MatchingWorkspace = lazy(() => import('../MaterialMatching/MatchingWorkspace'))
 
 export default function ProjectsPage() {
   const inventory = location.pathname.startsWith('/inventory')
   const approvals = location.pathname.startsWith('/approvals')
+  const matching = location.pathname.startsWith('/material-matching')
   useEffect(() => {
-    document.title = `${approvals ? 'Approvals' : inventory ? 'Inventory' : 'Projects'} | ReBuild`
-  }, [inventory, approvals])
+    document.title = `${matching ? 'Material Matching' : approvals ? 'Approvals' : inventory ? 'Inventory' : 'Projects'} | ReBuild`
+  }, [inventory, approvals, matching])
   const [session, setSession] = useState(readSession)
   const [expired, setExpired] = useState(false)
   const expire = useCallback(() => {
@@ -54,7 +56,7 @@ export default function ProjectsPage() {
           <img src={logo} alt="ReBuild" />
         </a>
         <nav aria-label="ReBuild">
-          <a href="/projects" aria-current={!inventory && !approvals && id !== 'map' ? 'page' : undefined}>
+          <a href="/projects" aria-current={!inventory && !approvals && !matching && id !== 'map' ? 'page' : undefined}>
             Projects
           </a>
           <a
@@ -65,6 +67,7 @@ export default function ProjectsPage() {
           </a>
           <a href="/inventory" aria-current={inventory ? 'page' : undefined}>Inventory</a>
           <a href="/approvals" aria-current={approvals ? 'page' : undefined}>Approvals</a>
+          <a href="/material-matching" aria-current={matching ? 'page' : undefined}>Material matching</a>
           <a href="/material-demand">Material demand</a>
         </nav>
         {session && (
@@ -84,7 +87,9 @@ export default function ProjectsPage() {
         )}
       </aside>
       <main className="pm-main" id="project-main">
-        {approvals ? (
+        {matching ? (
+          <MatchingWorkspace access={{ session, expire }} />
+        ) : approvals ? (
           <ApprovalsWorkspace access={{ session, expire }} />
         ) : inventory ? (
           <InventoryWorkspace access={{ session, expire }} />

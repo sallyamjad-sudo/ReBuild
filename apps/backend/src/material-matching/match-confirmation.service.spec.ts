@@ -29,9 +29,14 @@ describe('MatchConfirmationService', () => {
   let allocations: any[];
   let covered: any[];
   const assertPermission = vi.fn();
+  const grants = vi.fn();
+  const ledger = (batchId: string) => ({ quantity: dec(10), inventoryStock: {
+    batchId, batch: { materialId: 'material-1' }, location: { companyId: COMPANY_ID },
+  } });
 
   beforeEach(() => {
     assertPermission.mockReset();
+    grants.mockReset().mockResolvedValue([{ companyId: COMPANY_ID }]);
     match = {
       id: MATCH_ID,
       confirmation: null,
@@ -45,7 +50,8 @@ describe('MatchConfirmationService', () => {
         singleBatchOnly: true,
         unit: 'm3',
         technicalRequirements: null,
-        material: { isActive: true, baseUnit: 'm3' },
+        material: { isActive: true, baseUnit: 'm3', category: { isActive: true, categoryAttributes: [] },
+          materialAttributeValues: [] },
         request: {
           companyId: COMPANY_ID,
           projectId: PROJECT_ID,
@@ -61,6 +67,9 @@ describe('MatchConfirmationService', () => {
       id: STOCK_ID,
       batchId: BATCH_ID,
       usableQuantity: dec(100),
+      damagedQuantity: dec(0),
+      quarantinedQuantity: dec(0),
+      reservations: [],
       batch: {
         materialId: 'material-1',
         material: { isActive: true },
@@ -75,8 +84,8 @@ describe('MatchConfirmationService', () => {
       },
     };
     allocations = [
-      { id: ALLOCATION_ID, projectId: PROJECT_ID, quantity: dec(40), reservations: [] },
-      { id: OTHER_ALLOCATION_ID, projectId: 'another-project', quantity: dec(20), reservations: [] },
+      { id: ALLOCATION_ID, projectId: PROJECT_ID, quantity: dec(40), project: { companyId: COMPANY_ID } },
+      { id: OTHER_ALLOCATION_ID, projectId: 'another-project', quantity: dec(20), project: { companyId: COMPANY_ID } },
     ];
     covered = [];
 
@@ -85,28 +94,27 @@ describe('MatchConfirmationService', () => {
       user: { findUnique: vi.fn(async () => ({ id: USER_ID, status: 'ACTIVE' })) },
       project: { findUnique: vi.fn(async () => ({ id: PROJECT_ID, companyId: COMPANY_ID, status: 'ACTIVE' })) },
       site: { findUnique: vi.fn(async () => ({ id: SITE_ID, projectId: PROJECT_ID, status: 'ACTIVE' })) },
-      inventoryStock: { findUnique: vi.fn(async () => stock) },
-      projectAllocation: { findMany: vi.fn(async () => allocations) },
+      inventoryStock: { findMany: vi.fn(async () => [{ ...stock, projectAllocations: allocations }]) },
       reservation: {
         findMany: vi.fn(async () => covered),
-        aggregate: vi.fn(async () => ({ _sum: { quantity: dec(0) } })),
         create: vi.fn(async ({ data }: any) => ({ id: 'reservation-id', ...data })),
       },
       matchConfirmation: {
         create: vi.fn(async () => ({ id: CONFIRMATION_ID, matchResultId: MATCH_ID })),
         findUniqueOrThrow: vi.fn(async () => ({ id: CONFIRMATION_ID, matchResultId: MATCH_ID, reservations: [] })),
       },
+      auditLog: { create: vi.fn() },
     };
     prisma = {
       $transaction: vi.fn(async (callback: any) => callback(tx)),
     };
-    service = new MatchConfirmationService(prisma as PrismaService, { assertPermission } as unknown as AuthorizationService);
+    service = new MatchConfirmationService(prisma as PrismaService, { assertPermission, grants } as unknown as AuthorizationService);
   });
 
   it('blocks confirmation when the actor lacks reservation permission at the source', async () => {
-    assertPermission.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Source permission required'));
-    await expect(service.confirm(MATCH_ID, { confirmedById: USER_ID })).rejects.toThrow('Source permission');
-    expect(assertPermission).toHaveBeenLastCalledWith(USER_ID, 'reservation.create', { companyId: COMPANY_ID, projectId: PROJECT_ID, siteId: SITE_ID }, tx);
+    grants.mockResolvedValue([]);
+    await expect(service.confirm(MATCH_ID, { confirmedById: USER_ID })).rejects.toThrow('A proposed stock is no longer eligible');
+    expect(grants).toHaveBeenCalledWith(USER_ID, ['reservation.create'], tx, COMPANY_ID);
     expect(tx.matchConfirmation.create).not.toHaveBeenCalled();
   });
 
@@ -143,9 +151,9 @@ describe('MatchConfirmationService', () => {
   });
 
   it('refuses stale results when reservations changed the remaining demand', async () => {
-    covered = [{ quantity: dec(10), inventoryStock: { batchId: BATCH_ID } }];
+    covered = [ledger(BATCH_ID)];
     await expect(service.confirm(MATCH_ID, { confirmedById: USER_ID })).rejects.toThrow(
-      'Matching result is stale',
+      'Request or reservation commitments changed',
     );
     expect(tx.reservation.create).not.toHaveBeenCalled();
   });
@@ -153,7 +161,7 @@ describe('MatchConfirmationService', () => {
   it('refuses a proposal that exceeds currently available stock', async () => {
     stock.usableQuantity = dec(30);
     await expect(service.confirm(MATCH_ID, { confirmedById: USER_ID })).rejects.toThrow(
-      'Not enough stock available',
+      'A proposed stock is no longer eligible or available',
     );
     expect(tx.matchConfirmation.create).not.toHaveBeenCalled();
   });
@@ -173,12 +181,12 @@ describe('MatchConfirmationService', () => {
   });
 
   it('rejects a single-batch request that already has a reservation from another batch', async () => {
-    covered = [{ quantity: dec(10), inventoryStock: { batchId: OTHER_BATCH_ID } }];
+    covered = [ledger(OTHER_BATCH_ID)];
     match.requestedQuantity = dec(60);
     match.proposedCoveredQuantity = dec(60);
     match.matchCandidates[0].proposedQuantity = dec(60);
     await expect(service.confirm(MATCH_ID, { confirmedById: USER_ID })).rejects.toThrow(
-      'Request requires a single material batch',
+      'A proposed stock is no longer eligible',
     );
     expect(tx.matchConfirmation.create).not.toHaveBeenCalled();
   });

@@ -1,5 +1,6 @@
 
 import {
+  Body,
   Controller,
   Get,
   Param,
@@ -13,6 +14,7 @@ import type { Request } from 'express';
 
 import { MaterialMatchingService } from './material-matching.service.js';
 import { MatchConfirmationService } from './match-confirmation.service.js';
+import type { MatchingMode } from './matching-scoring.js';
 
 import {
   AuthorizationScopeGuard,
@@ -38,6 +40,11 @@ export class MaterialMatchingController {
     private readonly confirmationService: MatchConfirmationService,
   ) {}
 
+  @Get('context')
+  context(@Req() request: AuthenticatedRequest) {
+    return this.matchingService.workspaceContext(request.user.id);
+  }
+
   @Post('request-items/:requestItemId/run')
   @ScopeResourceType('request-item')
   @RequirePermissions('material_matching.run')
@@ -45,11 +52,27 @@ export class MaterialMatchingController {
     @Param('requestItemId', ParseUUIDPipe)
     requestItemId: string,
     @Req() request: AuthenticatedRequest,
+    @Body() body?: { mode?: MatchingMode },
   ) {
     return this.matchingService.runMatching(
       requestItemId,
       request.user.id,
+      ...(body?.mode === undefined ? [] as const : [body.mode] as const),
     );
+  }
+
+  @Post('request-items/:requestItemId/compare')
+  @ScopeResourceType('request-item')
+  @RequirePermissions('material_matching.run')
+  compare(@Param('requestItemId', ParseUUIDPipe) id: string, @Req() request: AuthenticatedRequest) {
+    return this.matchingService.compare(id, request.user.id);
+  }
+
+  @Get('request-items/:requestItemId/ai-status')
+  @ScopeResourceType('request-item')
+  @RequirePermissions('material_matching.run')
+  aiStatus(@Param('requestItemId', ParseUUIDPipe) id: string, @Req() request: AuthenticatedRequest) {
+    return this.matchingService.aiStatus(id, request.user.id);
   }
 
   @Post('results/:id/confirm')
