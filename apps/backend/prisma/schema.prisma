@@ -1170,6 +1170,9 @@ enum MaterialDemandStatus {
 
 // 41. MaterialDemand
 model MaterialDemand {
+  boqItemId String? @unique @db.Uuid
+  boqItem BOQItem? @relation(fields: [boqItemId], references: [id], onDelete: Restrict)
+
   id                String               @id @default(uuid()) @db.Uuid
   companyId         String               @db.Uuid
   projectId         String               @db.Uuid
@@ -1230,6 +1233,8 @@ enum BOQStatus {
 
 // 43. BOQ
 model BOQ {
+  documents DocumentRecord[]
+
   id           String    @id @default(uuid()) @db.Uuid
   projectId    String    @db.Uuid
   code         String    @db.VarChar(100)
@@ -1252,6 +1257,8 @@ model BOQ {
 
 // 44. BOQItem
 model BOQItem {
+  demand MaterialDemand?
+
   id                String   @id @default(uuid()) @db.Uuid
   boqId             String   @db.Uuid
   itemCode          String   @db.VarChar(100)
@@ -1334,6 +1341,10 @@ enum PurchaseRequestStatus {
 
 // 47. PurchaseRequest
 model PurchaseRequest {
+  clientReference String? @db.VarChar(100)
+  @@unique([projectId, clientReference])
+  documents DocumentRecord[]
+
   id             String                @id @default(uuid()) @db.Uuid
   companyId      String                @db.Uuid
   projectId      String                @db.Uuid
@@ -1356,6 +1367,10 @@ model PurchaseRequest {
 
 // 48. PurchaseRequestItem
 model PurchaseRequestItem {
+  @@index([optimizationOptionLineId], map: "PurchaseRequestItem_optimization_line_idx")
+  optimizationOptionLineId String? @db.Uuid
+  optimizationOptionLine OptimizationOptionLine? @relation(fields: [optimizationOptionLineId], references: [id], onDelete: Restrict)
+
   id                String   @id @default(uuid()) @db.Uuid
   purchaseRequestId String   @db.Uuid
   materialId        String   @db.Uuid
@@ -1385,6 +1400,8 @@ enum PurchaseOrderStatus {
 
 // 49. PurchaseOrder
 model PurchaseOrder {
+  documents DocumentRecord[]
+
   id                   String              @id @default(uuid()) @db.Uuid
   companyId            String              @db.Uuid
   supplierId           String              @db.Uuid
@@ -1411,6 +1428,10 @@ model PurchaseOrder {
 
 // 50. PurchaseOrderItem
 model PurchaseOrderItem {
+  @@index([supplierCommitmentId], map: "PurchaseOrderItem_supplier_commitment_idx")
+  supplierCommitmentId String? @db.Uuid
+  supplierCommitment SupplierQuantityCommitment? @relation(fields: [supplierCommitmentId], references: [id], onDelete: Restrict)
+
   id                    String  @id @default(uuid()) @db.Uuid
   purchaseOrderId       String  @db.Uuid
   purchaseRequestItemId String? @db.Uuid
@@ -1750,6 +1771,23 @@ enum DocumentRecordDocumentType {
 
 // 62. DocumentRecord
 model DocumentRecord {
+  @@index([projectId, boqId], map: "DocumentRecord_project_boq_idx")
+  @@index([projectId, purchaseRequestId], map: "DocumentRecord_project_purchase_request_idx")
+  @@index([projectId, purchaseOrderId], map: "DocumentRecord_project_purchase_order_idx")
+  @@index([projectId, supplierQuotationId], map: "DocumentRecord_project_quotation_idx")
+  boqId String? @db.Uuid
+  purchaseRequestId String? @db.Uuid
+  purchaseOrderId String? @db.Uuid
+  supplierQuotationId String? @db.Uuid
+  previousDocumentId String? @unique @db.Uuid
+  content Bytes?
+  boq BOQ? @relation(fields: [boqId], references: [id], onDelete: Restrict)
+  purchaseRequest PurchaseRequest? @relation(fields: [purchaseRequestId], references: [id], onDelete: Restrict)
+  purchaseOrder PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  supplierQuotation SupplierQuotation? @relation(fields: [supplierQuotationId], references: [id], onDelete: Restrict)
+  previousDocument DocumentRecord? @relation("DocumentRevisions", fields: [previousDocumentId], references: [id], onDelete: Restrict)
+  nextDocument DocumentRecord? @relation("DocumentRevisions")
+
   id               String                     @id @default(uuid()) @db.Uuid
   companyId        String                     @db.Uuid
   uploadedById     String                     @db.Uuid
@@ -1782,6 +1820,8 @@ enum OptimizationOptionSourceType {
 }
 
 model OptimizationOptionLine {
+  procurementRequests PurchaseRequestItem[]
+
   id                      String                       @id @default(uuid()) @db.Uuid
   optimizationOptionId    String                       @db.Uuid
   sourceType              OptimizationOptionSourceType
@@ -1855,6 +1895,8 @@ model FulfillmentLocation {
 }
 
 model SupplierQuotation {
+  documents DocumentRecord[]
+
   id                        String                       @id @default(uuid()) @db.Uuid
   offerId                   String                       @db.Uuid
   dispatchLocationId        String                       @db.Uuid
@@ -1880,6 +1922,8 @@ model SupplierQuotation {
 }
 
 model SupplierQuantityCommitment {
+  procurementLines PurchaseOrderItem[]
+
   id                String                   @id @default(uuid()) @db.Uuid
   quotationId       String                   @db.Uuid
   reference         String
