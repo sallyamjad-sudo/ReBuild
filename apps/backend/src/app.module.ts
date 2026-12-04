@@ -1,3 +1,4 @@
+import { PredictiveAnalyticsModule } from './predictive-analytics/predictive-analytics.module.js';
 import { ProjectAnalyticsModule } from './project-analytics/project-analytics.module.js';
 import { ProjectFulfillmentModule } from './project-fulfillment/project-fulfillment.module.js';
 import { TransferPurchaseOptimizationModule } from './transfer-purchase-optimization/transfer-purchase-optimization.module.js';
@@ -34,6 +35,7 @@ import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortag
     TransferPurchaseOptimizationModule,
     ProjectFulfillmentModule,
     ProjectAnalyticsModule,
+    PredictiveAnalyticsModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,

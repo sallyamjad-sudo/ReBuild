@@ -16,6 +16,12 @@ import {
 } from './analytics-metrics.js';
 import type { AnalyticsQuery } from './project-analytics.controller.js';
 
+import {
+  projectInventoryLocation,
+  projectStockEvidence,
+  projectStockSelect,
+} from './project-stock-evidence.js';
+
 type Period = { gte: Date; lt: Date };
 
 @Injectable()
@@ -137,13 +143,7 @@ export class ProjectAnalyticsService {
     await this.authorization.assertPermission(userId, 'analytics.read', scope);
     const period = { gte: start, lt: end };
     const materialId = query.materialId;
-    const location: Prisma.InventoryLocationWhereInput = {
-      companyId: scope.companyId,
-      OR: [
-        { warehouseId: null, site: { projectId } },
-        { siteId: null, warehouse: { ...scope, warehouseType: 'PROJECT' } },
-      ],
-    };
+    const location = projectInventoryLocation(scope);
     const header = {
       projectId,
       materialId: materialId ?? null,
@@ -220,15 +220,7 @@ export class ProjectAnalyticsService {
         location: { ...location, isActive: true },
         batch: { materialId },
       },
-      select: {
-        batch: { select: { material: { select: materialSelect } } },
-        usableQuantity: true,
-        projectAllocations: { select: { projectId: true, quantity: true } },
-        reservations: {
-          where: { status: 'ACTIVE', projectAllocationId: null },
-          select: { quantity: true },
-        },
-      },
+      select: projectStockSelect,
     });
     const assessments = await tx.surplusAssessment.findMany({
       where: {
@@ -355,33 +347,7 @@ export class ProjectAnalyticsService {
           row.requestItem.request.projectId === scope.projectId)
       );
     });
-    const validStock = stock.filter(
-      (row) =>
-        row.usableQuantity.gte(0) &&
-        row.projectAllocations.every(({ quantity }) => quantity.gte(0)) &&
-        row.reservations.every(({ quantity }) => quantity.gte(0)),
-    );
-    const stockRows = validStock.map((row) => {
-      const total = (records: readonly { quantity: Prisma.Decimal }[]) =>
-        records.reduce(
-          (sum, record) => sum.plus(record.quantity),
-          new ExactDecimal(0),
-        );
-      return {
-        material: row.batch.material,
-        allocated: total(
-          row.projectAllocations.filter(
-            (allocation) => allocation.projectId === scope.projectId,
-          ),
-        ),
-        available: ExactDecimal.max(
-          0,
-          new ExactDecimal(row.usableQuantity)
-            .minus(total(row.projectAllocations))
-            .minus(total(row.reservations)),
-        ),
-      };
-    });
+    const stockRows = projectStockEvidence(stock, scope.projectId);
     const issued = orders.filter(
       (row) => row.unit === row.material.baseUnit && row.orderedQuantity.gt(0),
     );
@@ -460,12 +426,12 @@ export class ProjectAnalyticsService {
         available: measured(
           'Usable stock less allocations and active reservations not already linked to an allocation, floored at zero per stock row.',
           tally(stockRows, (row) => row.available),
-          stock.length - validStock.length,
+          stock.length - stockRows.length,
         ),
         allocated: measured(
           'Allocations to the reporting project at its own stock locations.',
           tally(stockRows, (row) => row.allocated),
-          stock.length - validStock.length,
+          stock.length - stockRows.length,
         ),
       },
       assessments: measured(

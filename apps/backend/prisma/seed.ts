@@ -27,6 +27,7 @@ const permissions = [
   { code: 'procurement.issue', resource: 'procurement', action: 'issue', description: 'issue procurement records' },
   { code: 'documents.read', resource: 'documents', action: 'read', description: 'read documents records' },
   { code: 'documents.write', resource: 'documents', action: 'write', description: 'write documents records' },
+  { code: 'predictive-analytics.read', resource: 'predictive-analytics', action: 'read', description: 'Read project forecasts and anomalies' },
   { code: 'analytics.read', resource: 'analytics', action: 'read', description: 'Read project analytics' },
   { code: 'optimization.read', resource: 'optimization', action: 'read', description: 'Read transfer and purchase recommendations' },
   { code: 'optimization.run', resource: 'optimization', action: 'run', description: 'Generate transfer and purchase recommendations' },
