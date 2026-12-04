@@ -4,6 +4,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MaterialMatchingService } from './material-matching.service.js';
+import { SemanticMatchingProvider } from './semantic-matching.provider.js';
 
 const D = (value: number | string) => new Prisma.Decimal(value);
 const requestItemId = 'e1c02942-92f5-40de-8a3c-95047a190fbb';
@@ -14,7 +15,7 @@ const materialId = '3832c28d-5111-43bf-9770-82bf4bc55e55';
 const batch1 = 'f78e365a-d8d9-432d-bad6-d3d931f46313';
 const batch2 = '4ceb61cb-575b-43cd-9730-40dddd8521d2';
 
-function stock(id: string, batchId: string, quantity: number, options: {
+function stock(id: string, batchId: string, quantity: number | string, options: {
   sameSite?: boolean;
   expiresAt?: Date | null;
 } = {}) {
@@ -22,24 +23,34 @@ function stock(id: string, batchId: string, quantity: number, options: {
     id,
     batchId,
     usableQuantity: D(quantity),
+    damagedQuantity: D(0),
+    quarantinedQuantity: D(0),
+    projectAllocations: [],
+    reservations: [],
     batch: {
       batchCode: batchId === batch1 ? 'BATCH-001' : 'BATCH-002',
       expiresAt: options.expiresAt ?? null,
     },
     location: {
       siteId: options.sameSite === false ? 'f35ae95c-1f8f-4d2b-a492-b16d2df07f7f' : siteId,
-      site: { status: 'ACTIVE' },
+      site: { status: 'ACTIVE', latitude: null, longitude: null },
       warehouse: null,
     },
   };
+}
+
+function ledger(quantity: number, batchId = batch1) {
+  return { quantity: D(quantity), inventoryStock: { batchId, batch: { materialId }, location: { companyId } } };
 }
 
 describe('MaterialMatchingService', () => {
   let service: MaterialMatchingService;
   let tx: any;
   let prisma: any;
+  const embed = vi.fn();
 
   beforeEach(() => {
+    embed.mockReset();
     tx = {
       materialRequestItem: {
         findUnique: vi.fn().mockResolvedValue({
@@ -49,18 +60,18 @@ describe('MaterialMatchingService', () => {
           unit: 'm3',
           singleBatchOnly: false,
           technicalRequirements: null,
-          material: { isActive: true, baseUnit: 'm3' },
+          material: { isActive: true, baseUnit: 'm3', name: 'Concrete', categoryId: 'concrete',
+            category: { isActive: true, name: 'Concrete', categoryAttributes: [] }, materialAttributeValues: [] },
           request: {
             status: 'SUBMITTED', projectId, siteId, companyId,
           },
         }),
       },
       project: { findUnique: vi.fn().mockResolvedValue({ id: projectId, companyId, status: 'ACTIVE' }) },
-      site: { findUnique: vi.fn().mockResolvedValue({ id: siteId, projectId, status: 'ACTIVE' }) },
+      site: { findUnique: vi.fn().mockResolvedValue({ id: siteId, projectId, status: 'ACTIVE', latitude: null, longitude: null }) },
       inventoryStock: { findMany: vi.fn().mockResolvedValue([]) },
-      projectAllocation: { findMany: vi.fn().mockResolvedValue([]) },
       reservation: {
-        aggregate: vi.fn().mockResolvedValue({ _sum: { quantity: null } }),
+        findMany: vi.fn().mockResolvedValue([]),
       },
       matchResult: {
         create: vi.fn().mockImplementation(async ({ data }: any) => data),
@@ -69,7 +80,9 @@ describe('MaterialMatchingService', () => {
     prisma = {
       $transaction: vi.fn().mockImplementation((callback: any) => callback(tx)),
     };
-    service = new MaterialMatchingService(prisma as PrismaService, { assertPermission: vi.fn(), grants: vi.fn().mockResolvedValue([{ companyId }]) } as unknown as AuthorizationService);
+    service = new MaterialMatchingService(prisma as PrismaService,
+      { assertPermission: vi.fn(), grants: vi.fn().mockResolvedValue([{ companyId }]) } as unknown as AuthorizationService,
+      { embed, status: () => ({ state: 'READY' }) } as unknown as SemanticMatchingProvider);
   });
 
   const run = async () => (await service.runMatching(requestItemId, 'fixture-user')) as any;
@@ -118,10 +131,9 @@ describe('MaterialMatchingService', () => {
   });
 
   it('deducts ACTIVE reservations from eligible stock', async () => {
-    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 90)]);
-    tx.reservation.aggregate.mockImplementation(async ({ where }: any) => ({
-      _sum: { quantity: where.inventoryStockId === 's1' ? D(30) : null },
-    }));
+    tx.inventoryStock.findMany.mockResolvedValue([{ ...stock('s1', batch1, 90), reservations: [{
+      projectAllocationId: null, quantity: D(30), requestItem: { request: { companyId, projectId } },
+    }] }]);
     const result = await run();
     expect(result.status).toBe('PARTIAL_MATCH');
     expect(result.proposedCoveredQuantity.toString()).toBe('60');
@@ -129,11 +141,10 @@ describe('MaterialMatchingService', () => {
   });
 
   it('makes own project allocations available but excludes other project allocations', async () => {
-    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 90)]);
-    tx.projectAllocation.findMany.mockResolvedValue([
-      { projectId, quantity: D(40), reservations: [] },
-      { projectId: 'ac1f4350-7ec1-472c-b607-e25744551ace', quantity: D(30), reservations: [] },
-    ]);
+    tx.inventoryStock.findMany.mockResolvedValue([{ ...stock('s1', batch1, 90), projectAllocations: [
+      { id: 'own', projectId, quantity: D(40), project: { companyId } },
+      { id: 'other', projectId: 'ac1f4350-7ec1-472c-b607-e25744551ace', quantity: D(30), project: { companyId } },
+    ] }]);
     const result = await run();
     expect(result.proposedCoveredQuantity.toString()).toBe('60');
     expect(result.matchCandidates.create[0].explanation.availableWithoutAllocation).toBe('20');
@@ -152,9 +163,7 @@ describe('MaterialMatchingService', () => {
 
   it('subtracts reservations on this request from remaining demand', async () => {
     tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 70)]);
-    tx.reservation.aggregate.mockImplementation(async ({ where }: any) => ({
-      _sum: { quantity: where.requestItemId === requestItemId ? D(25) : null },
-    }));
+    tx.reservation.findMany.mockResolvedValue([ledger(25)]);
     const result = await run();
     expect(result.requestedQuantity.toString()).toBe('75');
     expect(result.remainingQuantity.toString()).toBe('5');
@@ -183,5 +192,58 @@ describe('MaterialMatchingService', () => {
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     });
+  });
+
+  it('keeps all eligible exact stocks and stores expiration even when one stock covers all demand', async () => {
+    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 110), stock('s2', batch2, 40)]);
+    const result = await run();
+    expect(result.expiresAt.getTime() - result.executedAt.getTime()).toBe(900_000);
+    expect(result.matchCandidates.create.map(({ inventoryStockId, rank }: any) => [inventoryStockId, rank])).toEqual([['s1', 1], ['s2', 2]]);
+    expect(proposed(result).at(-1)).toEqual({ stockId: 's2', qty: '0' });
+  });
+
+  it('excludes incompatible batches from downstream candidates when a batch is already committed', async () => {
+    const item = await tx.materialRequestItem.findUnique();
+    tx.materialRequestItem.findUnique.mockResolvedValue({ ...item, singleBatchOnly: true });
+    tx.reservation.findMany.mockResolvedValue([ledger(25)]);
+    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 20), stock('s2', batch2, 100)]);
+    expect(proposed(await run())).toEqual([{ stockId: 's1', qty: '20' }]);
+    expect(tx.inventoryStock.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ batchId: batch1 }),
+    }));
+  });
+
+  it('does not store fully covered demand', async () => {
+    tx.reservation.findMany.mockResolvedValue([ledger(100)]);
+    expect(await run()).toMatchObject({ status: 'ALREADY_COVERED', id: null });
+    expect(tx.matchResult.create).not.toHaveBeenCalled();
+  });
+
+  it('proposes quantities at the full supported precision', async () => {
+    const item = await tx.materialRequestItem.findUnique();
+    tx.materialRequestItem.findUnique.mockResolvedValue({ ...item, requestedQuantity: D('999999999999999.999') });
+    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, '999999999999999.998')]);
+    expect((await run()).remainingQuantity.toString()).toBe('0.001');
+  });
+
+  it('falls back to complete Standard scoring when inference fails', async () => {
+    embed.mockRejectedValue(new Error('Model unavailable'));
+    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 100)]);
+    const standard = await run();
+    const ai = await service.runMatching(requestItemId, 'fixture-user', 'AI_ASSISTED') as any;
+    expect(ai.metadata).toMatchObject({ actualMode: 'STANDARD', requestedMode: 'AI_ASSISTED', fallbackReason: 'Model unavailable' });
+    expect(ai.matchCandidates.create[0].matchScore).toEqual(standard.matchCandidates.create[0].matchScore);
+    expect(ai.matchCandidates.create[0].explanation.semanticCosine).toBeNull();
+  });
+
+  it('compares controlled embeddings using the same snapshot without persisting results', async () => {
+    const vector = Float32Array.of(1, 0);
+    embed.mockResolvedValue([vector, vector]);
+    tx.inventoryStock.findMany.mockResolvedValue([stock('s1', batch1, 100)]);
+    const comparison = await service.compare(requestItemId, 'fixture-user');
+    expect(comparison.aiAssisted.matchCandidates[0].explanation.semanticCosine).toBe(1);
+    expect(comparison.standard.matchCandidates[0].explanation.semanticCosine).toBeNull();
+    expect(comparison.standard.executedAt).toBe(comparison.aiAssisted.executedAt);
+    expect(tx.matchResult.create).not.toHaveBeenCalled();
   });
 });

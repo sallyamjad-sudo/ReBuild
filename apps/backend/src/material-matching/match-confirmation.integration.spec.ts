@@ -14,6 +14,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MatchConfirmationService } from './match-confirmation.service.js';
+import { MaterialMatchingService } from './material-matching.service.js';
+import { SemanticMatchingProvider } from './semantic-matching.provider.js';
 
 const enabled = process.env.RUN_DB_INTEGRATION === '1';
 const integration = enabled ? describe : describe.skip;
@@ -31,6 +33,7 @@ const resetTracking = () => { for (const keys of Object.values(made)) keys.lengt
 
 let db: PrismaClient;
 let service: MatchConfirmationService;
+let matching: MaterialMatchingService;
 
 // This helper deliberately avoids modifying the ordinary development database.
 function requireTestUrl(): string {
@@ -47,6 +50,7 @@ function requireTestUrl(): string {
 
 async function cleanFixture() {
   // Delete in foreign-key dependency order, scoped to IDs made by this test.
+  if (made.company.length) await db.auditLog.deleteMany({ where: { companyId: { in: made.company } } });
   if (made.item.length) await db.reservation.deleteMany({ where: { requestItemId: { in: made.item } } });
   if (made.result.length) {
     await db.matchConfirmation.deleteMany({ where: { matchResultId: { in: made.result } } });
@@ -168,7 +172,7 @@ integration('Match confirmation — real PostgreSQL integration', () => {
       await db.$disconnect();
       throw new Error('SAFETY STOP: connected to the wrong database');
     }
-    permissionIds = await Promise.all(['material_matching.confirm', 'reservation.create'].map(async (code) => {
+    permissionIds = await Promise.all(['material_matching.confirm', 'material_matching.run', 'reservation.create'].map(async (code) => {
       const existing = await db.permission.findUnique({ where: { code } });
       if (existing && !existing.isActive) throw new Error('Required permission is disabled in the dedicated database');
       if (existing) return existing.id;
@@ -179,6 +183,7 @@ integration('Match confirmation — real PostgreSQL integration', () => {
     }));
     const prisma = db as unknown as PrismaService;
     service = new MatchConfirmationService(prisma, new AuthorizationService(prisma));
+    matching = new MaterialMatchingService(prisma, new AuthorizationService(prisma), new SemanticMatchingProvider());
   });
 
   afterEach(async () => {
@@ -248,5 +253,85 @@ integration('Match confirmation — real PostgreSQL integration', () => {
     expect(failed).toHaveLength(1);
     expect(sum).toBe(10);
     expect(confirmations).toBe(1);
+  });
+
+  it('prevents concurrent results from exceeding the same item demand when stock could cover both', async () => {
+    const data = await fixture([30], 1);
+    const { item } = data.items[0];
+    await db.materialRequestItem.update({ where: { id: item }, data: { requestedQuantity: 10 } });
+    const first = await matching.runMatching(item, data.userId);
+    const second = await matching.runMatching(item, data.userId);
+    const ids = [track('result', first.id!), track('result', second.id!)];
+    const outcomes = await Promise.allSettled(ids.map((id) => service.confirm(id, { confirmedById: data.userId })));
+    const reserved = await db.reservation.aggregate({ where: { requestItemId: item }, _sum: { quantity: true } });
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+    expect(reserved._sum.quantity?.toString()).toBe('10');
+  });
+
+  it('rolls back reservations and confirmation if writing the audit event fails', async () => {
+    const data = await fixture([10], 1);
+    const target = data.items[0];
+    const original = db.$transaction.bind(db);
+    const injected = vi.spyOn(db, '$transaction').mockImplementationOnce((work, options) =>
+      original((tx) => work(new Proxy(tx, {
+        get(delegate, key, receiver) {
+          if (key === 'auditLog') return { create: () => { throw new Error('required audit unavailable'); } };
+          return Reflect.get(delegate, key, receiver);
+        },
+      })), options));
+    try {
+      await expect(service.confirm(target.result, { confirmedById: data.userId })).rejects.toThrow('required audit unavailable');
+    } finally {
+      injected.mockRestore();
+    }
+    expect(await db.matchConfirmation.count({ where: { matchResultId: target.result } })).toBe(0);
+    expect(await db.reservation.count({ where: { requestItemId: target.item } })).toBe(0);
+  });
+
+  it('blocks a newly inactive source and a newly inactive destination', async () => {
+    const data = await fixture([10], 1);
+    const { item } = data.items[0];
+    const current = await matching.runMatching(item, data.userId);
+    const id = track('result', current.id!);
+    await db.inventoryLocation.update({ where: { id: made.location[0] }, data: { isActive: false } });
+    await expect(service.confirm(id, { confirmedById: data.userId })).rejects.toThrow('Run matching again');
+    await db.site.update({ where: { id: made.site[0] }, data: { status: 'INACTIVE' } });
+    await expect(service.confirm(id, { confirmedById: data.userId })).rejects.toThrow('Destination site is inactive');
+    expect(await db.reservation.count({ where: { requestItemId: item } })).toBe(0);
+  });
+
+  it('blocks confirmation after a previously valid mandatory specification changes', async () => {
+    const data = await fixture([10], 1);
+    const attribute = await db.attributeDefinition.create({
+      data: { code: randomUUID(), name: 'Compressive strength', dataType: 'NUMBER', unit: 'MPa' },
+    });
+    try {
+      await db.categoryAttribute.create({ data: { categoryId: made.category[0], attributeId: attribute.id, isHardConstraint: true } });
+      await db.materialAttributeValue.create({ data: { materialId: made.material[0], attributeId: attribute.id, value: 30 } });
+      const result = await matching.runMatching(data.items[0].item, data.userId);
+      const id = track('result', result.id!);
+      await db.materialAttributeValue.updateMany({ where: { attributeId: attribute.id }, data: { value: 40 } });
+      await expect(service.confirm(id, { confirmedById: data.userId })).rejects.toThrow('specifications or commitments changed');
+      expect(await db.reservation.count({ where: { requestItemId: data.items[0].item } })).toBe(0);
+    } finally {
+      await db.materialAttributeValue.deleteMany({ where: { attributeId: attribute.id } });
+      await db.categoryAttribute.deleteMany({ where: { attributeId: attribute.id } });
+      await db.attributeDefinition.delete({ where: { id: attribute.id } });
+    }
+  });
+
+  it('keeps only the committed batch in operational candidates and rejects duplicate confirmation', async () => {
+    const data = await fixture([10, 100], 1);
+    const { item } = data.items[0];
+    await db.materialRequestItem.update({ where: { id: item }, data: { singleBatchOnly: true, requestedQuantity: 10 } });
+    await db.reservation.create({ data: { requestItemId: item, inventoryStockId: data.stocks[0],
+      quantity: 1, status: 'CONSUMED', reservedById: data.userId, reservedAt: new Date() } });
+    const current = await matching.runMatching(item, data.userId);
+    const id = track('result', current.id!);
+    expect(current.matchCandidates.map((candidate) => candidate.inventoryStockId)).toEqual([data.stocks[0]]);
+    const confirmation = await service.confirm(id, { confirmedById: data.userId });
+    expect(confirmation.reservations[0].quantity.toString()).toBe('9');
+    await expect(service.confirm(id, { confirmedById: data.userId })).rejects.toThrow('already confirmed');
+    expect(await db.inventoryStock.findUnique({ where: { id: data.stocks[0] } }).then(stock => stock?.usableQuantity.toString())).toBe('10');
   });
 });

@@ -475,6 +475,7 @@ model MatchResult {
   remainingQuantity       Decimal     @db.Decimal(18, 3)
   executedAt              DateTime
   expiresAt               DateTime?
+  metadata                Json?       @db.JsonB
 
   requestItem       MaterialRequestItem @relation("MatchResult_requestItemId", fields: [requestItemId], references: [id], onDelete: Restrict)
   matchCandidates   MatchCandidate[]    @relation("MatchCandidate_matchResultId")

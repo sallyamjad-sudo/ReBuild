@@ -406,6 +406,9 @@ Constraints:
 - The unit must be compatible with the material's base unit.
 - Technical requirements must follow the material category's
   defined attributes and validation rules.
+- Version 1 uses `{ version, attributes, allowAlternatives?, description? }`.
+  A null value retains the exact-material default and catalog hard constraints.
+  An item accepts at most one condition per applicable attribute.
 - A request item may be fulfilled using multiple batches
   unless singleBatchOnly is true.
 - Total confirmed fulfillment cannot exceed requestedQuantity
@@ -433,6 +436,7 @@ Matching Engine for a material request item.
 | remainingQuantity | DECIMAL(18,3) | NOT NULL |
 | executedAt | TIMESTAMP | NOT NULL |
 | expiresAt | TIMESTAMP | NULL |
+| metadata | JSONB | NULL for legacy executions. Version 2 records mode, score weights, model and fallback evidence, demand context and timings. |
 
 Constraints:
 - requestedQuantity > 0.
@@ -443,7 +447,9 @@ Constraints:
   requestedQuantity - proposedCoveredQuantity.
 - Matching results are recommendations, not reservations.
 - A matching result must not modify inventory quantities.
-- A new matching execution creates a new result record.
+- A selected operational execution with remaining demand creates a new result
+  record. Version 2 results expire after 15 minutes. Comparisons and
+  already-covered outcomes do not write result records.
 
 Relationships:
 - Each MatchResult belongs to one MaterialRequestItem.
@@ -472,6 +478,11 @@ Constraints:
 - matchScore must be between 0 and 100.
 - rank must be greater than 0.
 - Hard constraints must be satisfied before ranking.
+- Version 2 operational rows reference the exact requested material. Eligible
+  unselected rows remain visible with zero proposed quantity. Existing active
+  or consumed single-batch commitments restrict which rows can be stored.
+- Advisory substitutions are returned separately in execution and comparison
+  responses. The matching engine does not store them as candidate rows.
 - Proposed quantities must respect single-batch
   restrictions and compatibility requirements.
 - Candidate availability must be revalidated before
@@ -483,6 +494,9 @@ Relationships:
 - Each MatchCandidate references one InventoryStock record.
 - Matching results may be consumed by Jana's
   Transfer vs. Purchase Optimization component.
+
+See [Intelligent Material Matching](../features/intelligent-material-matching.md)
+for matching and confirmation rules, AI evidence, and the consumer contract.
 
 ## 19. Reservation
 

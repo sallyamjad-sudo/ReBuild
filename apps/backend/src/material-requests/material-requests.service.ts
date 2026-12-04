@@ -13,6 +13,7 @@ import {
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { compileRequirements, matchingMaterial } from '../material-matching/technical-requirements.js';
 
 type Priority = 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
 
@@ -22,6 +23,7 @@ type MaterialItemDto = {
   unit?: string;
   singleBatchOnly?: boolean;
   notes?: string | null;
+  technicalRequirements?: unknown;
 };
 
 type CreateRequestDto = {
@@ -46,6 +48,7 @@ type UpdateItemDto = {
   unit?: string;
   singleBatchOnly?: boolean;
   notes?: string | null;
+  technicalRequirements?: unknown;
 };
 
 @Injectable()
@@ -220,6 +223,7 @@ export class MaterialRequestsService {
 
     const material = await tx.material.findUnique({
       where: { id: materialId },
+      include: matchingMaterial,
     });
 
     if (!material) {
@@ -228,7 +232,7 @@ export class MaterialRequestsService {
       );
     }
 
-    if (!material.isActive) {
+    if (!material.isActive || !material.category.isActive) {
       throw new BadRequestException(
         'Material is inactive',
       );
@@ -254,11 +258,15 @@ export class MaterialRequestsService {
       );
     }
 
+    const technicalRequirements = compileRequirements(input.technicalRequirements, material).requirements;
     return {
       materialId,
       requestedQuantity,
       unit,
       singleBatchOnly: input.singleBatchOnly ?? false,
+      ...(input.technicalRequirements !== undefined
+        ? { technicalRequirements: technicalRequirements ?? Prisma.DbNull }
+        : {}),
       notes:
         input.notes === undefined
           ? null
@@ -676,7 +684,7 @@ async findAll(
             requestId,
           },
           include: {
-            material: true,
+            material: { include: matchingMaterial },
           },
         });
 
@@ -691,6 +699,7 @@ async findAll(
         unit?: string;
         singleBatchOnly?: boolean;
         notes?: string | null;
+        technicalRequirements?: Prisma.InputJsonValue | typeof Prisma.DbNull;
       } = {};
 
       if (
@@ -734,6 +743,10 @@ async findAll(
         data.notes = this.parseNotes(
           body.notes,
         );
+      }
+
+      if (body.technicalRequirements !== undefined) {
+        data.technicalRequirements = compileRequirements(body.technicalRequirements, item.material).requirements ?? Prisma.DbNull;
       }
 
       if (

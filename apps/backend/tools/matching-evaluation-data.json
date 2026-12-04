@@ -1,0 +1,28 @@
+{
+  "materials": [
+    { "id": "A-R16", "category": "Steel", "unit": "kg", "diameter": 16, "grade": "B500B", "name": "Ribbed steel reinforcing bar 16 mm", "description": "B500B deformed rebar for reinforced concrete", "quantity": "4.125" },
+    { "id": "B-AR16", "category": "Steel", "unit": "kg", "diameter": 16, "grade": "B500B", "name": "قضبان حديد تسليح مضلعة بقطر ١٦ مم", "description": "حديد تسليح للخرسانة المسلحة، درجة B500B", "quantity": "7" },
+    { "id": "C-TMT16", "category": "Steel", "unit": "kg", "diameter": 16, "grade": "B500B", "name": "TMT reinforcement for RC", "description": "Thermomechanically treated corrugated reinforcing rod, 16 mm", "quantity": "5" },
+    { "id": "D-R12", "category": "Steel", "unit": "kg", "diameter": 12, "grade": "B500B", "name": "Ribbed steel reinforcing bar 12 mm", "description": "B500B deformed rebar for reinforced concrete", "quantity": "50" },
+    { "id": "E-R16B400", "category": "Steel", "unit": "kg", "diameter": 16, "grade": "B400", "name": "Ribbed steel reinforcing bar 16 mm", "description": "B400 deformed rebar for reinforced concrete", "quantity": "50" },
+    { "id": "F-R16EA", "category": "Steel", "unit": "piece", "diameter": 16, "grade": "B500B", "name": "Ribbed steel reinforcing bar 16 mm", "description": "Same steel profile sold by the piece", "quantity": "100" },
+    { "id": "G-UNKNOWN", "category": "Steel", "unit": "kg", "diameter": 16, "grade": null, "name": "Ribbed steel reinforcing bar 16 mm", "description": "Rebar diameter confirmed; structural grade missing", "quantity": "100" },
+    { "id": "H-LOW", "category": "Steel", "unit": "kg", "diameter": 16, "grade": "B500B", "name": "Item XZ-194", "description": "Lot 628, pallet 3, wrapped, product name omitted", "quantity": "8" },
+    { "id": "I-FIBER", "category": "Steel", "unit": "kg", "diameter": null, "grade": null, "name": "Steel fibres for reinforced concrete", "description": "Chopped wire reinforcement for precast material", "quantity": "20" },
+    { "id": "J-C40", "category": "Concrete", "unit": "m3", "strength": 40, "name": "40 MPa ready-mix concrete", "description": "Cast-in-place structural concrete, target strength 40 MPa", "quantity": "2.005" },
+    { "id": "K-AR40", "category": "Concrete", "unit": "m3", "strength": 40, "name": "خرسانة جاهزة مقاومة ٤٠ ميغاباسكال", "description": "خرسانة إنشائية جاهزة للصب", "quantity": "11" },
+    { "id": "L-C25", "category": "Concrete", "unit": "m3", "strength": 25, "name": "25 MPa ready-mix concrete", "description": "Cast-in-place structural concrete, target strength 25 MPa", "quantity": "16" },
+    { "id": "M-BLOCK140", "category": "Masonry", "unit": "piece", "width": 140, "name": "140 mm hollow concrete block", "description": "Concrete masonry unit for partitions", "quantity": "20" },
+    { "id": "N-BLOCK190", "category": "Masonry", "unit": "piece", "width": 190, "name": "190 mm hollow concrete block", "description": "Concrete masonry unit for partitions", "quantity": "80" },
+    { "id": "O-BLOCKAR", "category": "Masonry", "unit": "piece", "width": 140, "name": "بلوك خرساني مفرغ ١٤٠ مم", "description": "وحدة بناء خرسانية للقواطع", "quantity": "50" },
+    { "id": "P-PAINT", "category": "Finishes", "unit": "litre", "name": "White interior latex paint", "description": "Matte wall finish", "quantity": "10" }
+  ],
+  "queries": [
+    { "id": "steel-exact", "requested": "A-R16", "text": "Ribbed steel reinforcing bar 16 mm, B500B", "demand": "10", "relevant": ["A-R16", "B-AR16", "C-TMT16"], "technicallyEligible": ["A-R16", "B-AR16", "C-TMT16", "H-LOW"], "permitted": ["B-AR16", "H-LOW"] },
+    { "id": "steel-arabic", "requested": "A-R16", "text": "حديد تسليح مضلع قطر ١٦ مم للخرسانة درجة B500B", "demand": "3.875", "relevant": ["A-R16", "B-AR16", "C-TMT16"], "technicallyEligible": ["A-R16", "B-AR16", "C-TMT16", "H-LOW"], "permitted": ["B-AR16", "H-LOW"] },
+    { "id": "steel-abbreviation", "requested": "C-TMT16", "text": "16 mm TMT deformed bars for RC construction, B500B", "demand": "5", "relevant": ["A-R16", "B-AR16", "C-TMT16"], "technicallyEligible": ["A-R16", "B-AR16", "C-TMT16", "H-LOW"], "permitted": ["A-R16"] },
+    { "id": "concrete-arabic", "requested": "J-C40", "text": "خرسانة إنشائية جاهزة للصب بقوة ضغط ٤٠ ميغاباسكال", "demand": "3.5", "relevant": ["J-C40", "K-AR40"], "technicallyEligible": ["J-C40", "K-AR40"], "permitted": ["K-AR40"] },
+    { "id": "masonry-paraphrase", "requested": "M-BLOCK140", "text": "Hollow 140 mm concrete masonry units for internal partition walls", "demand": "24", "relevant": ["M-BLOCK140", "O-BLOCKAR"], "technicallyEligible": ["M-BLOCK140", "O-BLOCKAR"], "permitted": [] },
+    { "id": "paint", "requested": "P-PAINT", "text": "Matte indoor white latex coating for walls", "demand": "8", "relevant": ["P-PAINT"], "technicallyEligible": ["P-PAINT"], "permitted": [] }
+  ]
+}
