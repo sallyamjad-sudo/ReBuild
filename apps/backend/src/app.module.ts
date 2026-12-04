@@ -1,3 +1,4 @@
+import { SupplierIntelligenceModule } from './supplier-intelligence/supplier-intelligence.module.js';
 import { ProjectFulfillmentModule } from './project-fulfillment/project-fulfillment.module.js';
 import { TransferPurchaseOptimizationModule } from './transfer-purchase-optimization/transfer-purchase-optimization.module.js';
 
@@ -32,6 +33,7 @@ import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortag
     SurplusShortageModule,
     TransferPurchaseOptimizationModule,
     ProjectFulfillmentModule,
+    SupplierIntelligenceModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,
