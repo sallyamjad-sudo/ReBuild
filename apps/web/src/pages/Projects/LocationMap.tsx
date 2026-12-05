@@ -7,7 +7,7 @@ import type { Coordinates } from './coordinates'
 export type MapPin = Coordinates & {
   id: string
   title: string
-  kind: 'site' | 'warehouse' | 'central' | 'selection'
+  kind: 'site' | 'warehouse' | 'central' | 'selection' | 'pickup' | 'destination'
   active: boolean
 }
 const kindLabels = {
@@ -15,6 +15,8 @@ const kindLabels = {
   warehouse: 'Project warehouse',
   central: 'Central warehouse',
   selection: 'Selected location',
+  pickup: 'Pickup',
+  destination: 'Destination',
 }
 const osm = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const tileUrl = import.meta.env.VITE_MAP_TILE_URL || osm
@@ -33,6 +35,8 @@ export default function LocationMap({
   reference,
   onPinSelect,
   highlightedId,
+  route,
+  vehicle,
 }: {
   points?: MapPin[]
   selected?: Coordinates
@@ -40,11 +44,14 @@ export default function LocationMap({
   reference?: Coordinates
   onPinSelect?: (id: string) => void
   highlightedId?: string
+  route?: Coordinates[]
+  vehicle?: Coordinates & { label: string; simulated: boolean }
 }) {
   const node = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map>(null)
   const layers = useRef<L.LayerGroup>(null)
   const pins = useRef(new Map<string, L.Marker>())
+  const truck = useRef<L.Marker | null>(null)
   const basemap = useSyncExternalStore(consent.subscribe, consent.getSnapshot)
   const [tileError, setTileError] = useState(false)
   const [mapError, setMapError] = useState(false)
@@ -65,6 +72,7 @@ export default function LocationMap({
       instance.remove()
       map.current = null
       layers.current = null
+      truck.current = null
     }
   }, [])
 
@@ -109,8 +117,13 @@ export default function LocationMap({
           ...(points ?? []),
           ...(reference ? [{ ...reference, id: 'reference', title: 'Distance reference', kind: 'selection' as const, active: true }] : []),
         ]
+    const origin = route?.[0]?.longitude
+    const routePosition = (point: Coordinates): L.LatLngTuple => [
+      point.latitude,
+      origin === undefined ? point.longitude : origin + ((point.longitude - origin + 540) % 360) - 180,
+    ]
     rows.forEach((row) => {
-      const position: L.LatLngTuple = [row.latitude, row.longitude]
+      const position = routePosition(row)
       const label = `${kindLabels[row.kind]} · ${row.title}${row.active ? '' : ' · Inactive'}`
       const marker = L.marker(position, {
         title: label,
@@ -127,6 +140,8 @@ export default function LocationMap({
       const details = document.createElement('div')
       details.textContent = label
       marker.bindPopup(details)
+      if (row.kind === 'pickup' || row.kind === 'destination')
+        marker.bindTooltip(kindLabels[row.kind], { permanent: true, direction: 'top', offset: [0, -12] })
       marker.on('click', () => onPinSelect?.(row.id))
       pins.current.set(row.id, marker)
       marker.on('dragend', () => {
@@ -135,10 +150,12 @@ export default function LocationMap({
       })
       markers.addLayer(marker)
     })
+    if (route && route.length > 1)
+      markers.addLayer(L.polyline(route.map(routePosition), { color: '#146b55', weight: 6, dashArray: '11 9' }))
     if (rows.length > 1)
       instance.fitBounds(
-        L.latLngBounds(rows.map((row) => [row.latitude, row.longitude])),
-        { padding: [24, 24], maxZoom: 14 },
+        L.latLngBounds(rows.map(routePosition)),
+        { padding: route ? [48, 48] : [24, 24], maxZoom: 14 },
       )
     else if (rows.length === 1)
       instance.setView(
@@ -158,7 +175,35 @@ export default function LocationMap({
     return () => {
       instance.off('click', click)
     }
-  }, [points, selected, onSelect, reference, onPinSelect])
+  }, [points, selected, onSelect, reference, onPinSelect, route])
+
+  useEffect(() => {
+    const instance = map.current
+    if (!instance) return
+    if (!vehicle) {
+      truck.current?.remove()
+      truck.current = null
+      return
+    }
+    const origin = route?.[0]?.longitude
+    const longitude = origin === undefined ? vehicle.longitude : origin + ((vehicle.longitude - origin + 540) % 360) - 180
+    const position: L.LatLngTuple = [vehicle.latitude, longitude]
+    const icon = L.divIcon({
+      className: `logistics-truck${vehicle.simulated ? ' logistics-truck-demo' : ''}`,
+      iconSize: [36, 36], iconAnchor: [18, 18],
+      html: '<span aria-hidden="true"></span><i aria-hidden="true"></i>',
+    })
+    const label = document.createElement('span')
+    label.textContent = vehicle.label
+    if (truck.current) {
+      truck.current.setLatLng(position).setIcon(icon).setTooltipContent(label)
+    } else {
+      truck.current = L.marker(position, { icon, title: vehicle.label, alt: vehicle.label, zIndexOffset: 1000 })
+        .bindTooltip(label, { direction: 'top', offset: [0, -12] }).addTo(instance)
+      if (!route?.length) instance.setView(position, 13)
+    }
+    truck.current.getElement()?.setAttribute('aria-label', vehicle.label)
+  }, [vehicle, route])
 
   useEffect(() => {
     if (!highlightedId) return
@@ -182,12 +227,16 @@ export default function LocationMap({
         <small>
           Loading the basemap shares the viewed map area with the tile provider.
         </small>
+        {vehicle && <button type="button" onClick={() => {
+          const marker = truck.current
+          if (marker) map.current?.panTo(marker.getLatLng())
+        }}>Center shipment</button>}
       </div>
       <div
         ref={node}
         className="pm-map-canvas"
         role="region"
-        aria-label={onSelect ? 'Location picker map' : 'Location overview map'}
+        aria-label={route ? 'Shipment route map' : onSelect ? 'Location picker map' : 'Location overview map'}
       />
       {tileError && (
         <p role="status" className="pm-feedback">

@@ -1,6 +1,8 @@
 import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
 import { isExpired } from '../inventory/inventory-quantities.js';
 import { assertLocationAcceptsActivity, assertProjectOperation, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
+import { openTransferStatuses } from '../transfer-logistics/logistics-tracking.js';
+import { compileRequirements, matchingMaterial } from '../material-matching/technical-requirements.js';
 
 import {
   BadRequestException,
@@ -246,7 +248,7 @@ export class ReservationsService {
           where: { id: requestItemId },
           include: {
             request: true,
-            material: true,
+            material: { include: matchingMaterial },
           },
         }),
 
@@ -335,6 +337,9 @@ export class ReservationsService {
           'Request unit must match the material base unit',
         );
       }
+      if (!item.material.category.isActive ||
+          !compileRequirements(item.technicalRequirements, item.material).evaluate(item.material).compatible)
+        throw new BadRequestException('The reserved material fails mandatory specifications');
 
       if (stock.batch.supplier && (stock.batch.supplier.companyId !== item.request.companyId || stock.batch.supplier.status !== 'ACTIVE')) {
         throw new BadRequestException('The batch supplier is unavailable for this company');
@@ -372,7 +377,7 @@ export class ReservationsService {
           where: {
             requestItemId,
             status: {
-              in: ['ACTIVE', 'CONSUMED'],
+              in: ['ACTIVE', 'IN_TRANSIT', 'CONSUMED'],
             },
           },
           include: {
@@ -544,6 +549,7 @@ export class ReservationsService {
       'ACTIVE',
       'RELEASED',
       'CONSUMED',
+      'IN_TRANSIT',
       'EXPIRED',
       'CANCELLED',
     ] as const;
@@ -719,6 +725,13 @@ export class ReservationsService {
       await assertProjectOperations(tx, [
         reservation.requestItem.request.projectId, ownerProjectId(reservation.inventoryStock.location),
       ], 'settle');
+
+      const shipment = await tx.transferItem.findFirst({
+        where: { reservationId, transfer: { status: { in: [...openTransferStatuses] } } },
+        select: { id: true },
+      });
+      if (shipment)
+        throw new ConflictException('Settle the open transfer before closing this reservation');
 
       const result = await tx.reservation.updateMany({
         where: {

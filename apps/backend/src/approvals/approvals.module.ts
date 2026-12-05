@@ -5,9 +5,10 @@ import { StockMovementsModule } from '../stock-movements/stock-movements.module.
 import { ApprovalsController } from './approvals.controller.js';
 import { ApprovalsService } from './approvals.service.js';
 import { WorkflowsService } from './workflows.service.js';
+import { NotificationsModule } from '../notifications/notifications.module.js';
 
 @Module({
-  imports: [AuthModule, InventoryModule, StockMovementsModule],
+  imports: [AuthModule, InventoryModule, StockMovementsModule, NotificationsModule],
   controllers: [ApprovalsController],
   providers: [ApprovalsService, WorkflowsService],
 })

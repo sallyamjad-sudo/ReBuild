@@ -46,6 +46,8 @@ describe('ReservationsService security', () => {
     material: {
       isActive: true,
       baseUnit: 'PCS',
+      category: { isActive: true, categoryAttributes: [] },
+      materialAttributeValues: [],
     },
     requestedQuantity: new Prisma.Decimal(10),
     unit: 'PCS',
@@ -318,6 +320,7 @@ describe('ReservationsService security', () => {
 
   it('allows closing an authorized active reservation', async () => {
     const tx = {
+      transferItem: { findFirst: vi.fn().mockResolvedValue(null) },
       project: { findMany: vi.fn().mockResolvedValue([{ status: 'ON_HOLD' }]) },
       site: { findFirst: vi.fn().mockResolvedValue({ id: 'site-1' }) },
       reservation: {

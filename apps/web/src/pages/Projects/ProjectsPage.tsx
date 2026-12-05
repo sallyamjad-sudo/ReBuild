@@ -3,108 +3,120 @@ import { lazy, useCallback, useEffect, useRef, useState, type FormEvent } from '
 import logo from '../MaterialDemand/assets/demand/logo.webp'
 import { readSession, signIn, storeSession, type Session } from './api'
 import { Failure } from './components'
+import NotificationBell from './NotificationBell'
+import { disconnectDevicePush } from './device-push'
 import Portfolio from './Portfolio'
 import ProjectWorkspace from './ProjectWorkspace'
+import { useQuery, type Access } from './project-hooks'
+import { workspaceRouting } from './workspace-routing'
 import './projects.css'
 
 const InventoryWorkspace = lazy(() => import('../Inventory/InventoryWorkspace'))
 const ApprovalsWorkspace = lazy(() => import('../Approvals/ApprovalsWorkspace'))
 const MatchingWorkspace = lazy(() => import('../MaterialMatching/MatchingWorkspace'))
+const LogisticsWorkspace = lazy(() => import('../TransferLogistics/LogisticsWorkspace'))
+const DriverWorkspace = lazy(() => import('../TransferLogistics/DriverWorkspace'))
+const MaterialDemand = lazy(() => import('../MaterialDemand/MaterialDemand'))
 
 export default function ProjectsPage() {
-  const inventory = location.pathname.startsWith('/inventory')
-  const approvals = location.pathname.startsWith('/approvals')
-  const matching = location.pathname.startsWith('/material-matching')
-  useEffect(() => {
-    document.title = `${matching ? 'Material Matching' : approvals ? 'Approvals' : inventory ? 'Inventory' : 'Projects'} | ReBuild`
-  }, [inventory, approvals, matching])
   const [session, setSession] = useState(readSession)
   const [expired, setExpired] = useState(false)
-  const expire = useCallback(() => {
+  const [freshLogin, setFreshLogin] = useState(false)
+  const endSession = useCallback((didExpire: boolean) => {
+    void disconnectDevicePush(readSession())
     storeSession()
     setSession(undefined)
-    setExpired(true)
+    setExpired(didExpire)
+    setFreshLogin(false)
   }, [])
+  const expire = useCallback(() => endSession(true), [endSession])
+
   useEffect(() => {
     if (!session) return
-    const timer = window.setTimeout(
-      expire,
-      Math.max(0, session.expiresAt - Date.now()),
-    )
+    const timer = window.setTimeout(expire, Math.max(0, session.expiresAt - Date.now()))
     return () => window.clearTimeout(timer)
   }, [session, expire])
-  const id = location.pathname.split('/')[2]
+
   function signedIn(value: Session) {
+    void disconnectDevicePush()
     storeSession(value)
     setSession(value)
     setExpired(false)
+    setFreshLogin(true)
   }
-  if (!session)
-    return (
-      <div className="pm-root pm-login-shell">
+
+  return session
+    ? <AuthenticatedWorkspace access={{ session, expire }} freshLogin={freshLogin} signOut={() => endSession(false)} />
+    : <div className="pm-root pm-login-shell">
         <main className="pm-main">
           <img src={logo} alt="ReBuild" className="pm-login-logo" />
           <Login onSuccess={signedIn} expired={expired} />
-          <a href="/material-demand">Material demand</a>
         </main>
       </div>
-    )
-  return (
-    <div className="pm-root">
-      <aside className="pm-sidebar">
-        <a href="/projects" aria-label="ReBuild projects">
-          <img src={logo} alt="ReBuild" />
-        </a>
-        <nav aria-label="ReBuild">
-          <a href="/projects" aria-current={!inventory && !approvals && !matching && id !== 'map' ? 'page' : undefined}>
-            Projects
-          </a>
-          <a
-            href="/projects/map"
-            aria-current={!inventory && !approvals && id === 'map' ? 'page' : undefined}
-          >
-            Location map
-          </a>
-          <a href="/inventory" aria-current={inventory ? 'page' : undefined}>Inventory</a>
-          <a href="/approvals" aria-current={approvals ? 'page' : undefined}>Approvals</a>
-          <a href="/material-matching" aria-current={matching ? 'page' : undefined}>Material matching</a>
-          <a href="/material-demand">Material demand</a>
-        </nav>
-        {session && (
-          <div className="pm-account">
-            <span>{session.name}</span>
-            <button
-              type="button"
-              onClick={() => {
-                storeSession()
-                setSession(undefined)
-                setExpired(false)
-              }}
-            >
-              Sign out
-            </button>
-          </div>
-        )}
-      </aside>
-      <main className="pm-main" id="project-main">
-        {matching ? (
-          <MatchingWorkspace access={{ session, expire }} />
-        ) : approvals ? (
-          <ApprovalsWorkspace access={{ session, expire }} />
-        ) : inventory ? (
-          <InventoryWorkspace access={{ session, expire }} />
-        ) : id === 'map' ? (
-          <ProjectLocationMap access={{ session, expire }} />
-        ) : id ? (
-          <ProjectWorkspace id={id} access={{ session, expire }} />
-        ) : (
-          <Portfolio access={{ session, expire }} />
-        )}
-      </main>
-    </div>
-  )
 }
 
+function AuthenticatedWorkspace({ access, freshLogin, signOut }: { access: Access; freshLogin: boolean; signOut: () => void }) {
+  const [revision, refresh] = useState(0)
+  const result = useQuery<{ workspaces: string[] }>(access, '/auth/workspaces', revision)
+  const permissions = Array.isArray(result?.data?.workspaces) ? result.data.workspaces : []
+  const { links, current, landing, permitted, redirect } =
+    workspaceRouting(location.pathname, location.search, permissions, freshLogin)
+  const workspace = current?.key
+  const driverOnly = links.length === 1 && workspace === 'driver'
+  const id = location.pathname.split('/')[2]
+
+  useEffect(() => {
+    if (redirect) location.replace(redirect)
+  }, [redirect])
+  useEffect(() => {
+    document.title = permitted && current ? current.label + ' | ReBuild' : 'ReBuild'
+  }, [current, permitted])
+
+  const account = <div className="pm-account">
+    <span>{access.session.name}</span>
+    <button type="button" onClick={signOut}>Sign out</button>
+  </div>
+
+  if (permitted && workspace === 'material-demand') {
+    return <>
+      <header className="pm-root pm-demand-session">
+        {landing && landing.key !== 'material-demand' && <a href={landing.href}>Back to {landing.label}</a>}
+        <NotificationBell access={access} workspaces={permissions} />
+        {account}
+      </header>
+      <MaterialDemand />
+    </>
+  }
+
+  return <div className={driverOnly ? 'pm-root pm-driver-shell' : 'pm-root'}>
+    <aside className="pm-sidebar">
+      <a href={landing?.href ?? '/'} aria-label="ReBuild home"><img src={logo} alt="ReBuild" /></a>
+      {!!links.length && <nav aria-label="ReBuild">
+        {links.map(link => <a key={link.key} href={link.href} aria-current={workspace === link.key ? 'page' : undefined}>
+          {link.label}
+        </a>)}
+      </nav>}
+      <NotificationBell access={access} workspaces={permissions} />
+      {account}
+    </aside>
+    <main className="pm-main" id="project-main">
+      {result?.error ? <Failure error={result.error} retry={() => refresh(value => value + 1)} />
+        : !result || redirect ? <p role="status">Opening your workspace…</p>
+        : !permitted ? <section className="pm-panel">
+          <h1>{links.length ? 'Access denied' : 'No workspace access'}</h1>
+          <p>{links.length ? 'Your current permissions do not include this workspace.' : 'Ask your company administrator for workspace access.'}</p>
+          {landing && <a href={landing.href}>Open {landing.label}</a>}
+        </section>
+        : workspace === 'driver' ? <DriverWorkspace access={access} />
+        : workspace === 'transfer-logistics' ? <LogisticsWorkspace access={access} requestItemId={id} />
+        : workspace === 'material-matching' ? <MatchingWorkspace access={access} />
+        : workspace === 'approvals' ? <ApprovalsWorkspace access={access} />
+        : workspace === 'inventory' ? <InventoryWorkspace access={access} />
+        : workspace === 'location-map' ? <ProjectLocationMap access={access} />
+        : id ? <ProjectWorkspace id={id} access={access} /> : <Portfolio access={access} />}
+    </main>
+  </div>
+}
 function Login({
   onSuccess,
   expired,

@@ -1,0 +1,13 @@
+.notification-control { position: relative; z-index: 1100; color: #17372d; }
+.notification-control > button { display: inline-flex; gap: .4rem; align-items: center; }
+.notification-icon { display: inline-block; width: .85rem; height: .85rem; border: 2px solid currentColor; border-radius: 60% 60% 30% 30%; position: relative; }
+.notification-icon::after { content: ''; position: absolute; bottom: -.28rem; left: .22rem; width: .25rem; height: .15rem; background: currentColor; border-radius: 50%; }
+.notification-count { background: #dcaa63; border-radius: 2rem; padding: 0 .35rem; font-size: .72em; }
+.notification-panel { position: absolute; left: 0; top: calc(100% + .65rem); width: min(22rem, calc(100vw - 2rem)); padding: .8rem; background: white; border: 1px solid #d9ded6; border-radius: .65rem; box-shadow: 0 9px 28px #0003; }
+.notification-panel header, .notification-actions { display: flex; justify-content: space-between; gap: .4rem; flex-wrap: wrap; margin-bottom: .55rem; }
+.notification-panel button { font-size: .75rem; padding: .28rem .5rem; }
+.notification-panel ul { list-style: none; margin: 0 0 .55rem; padding: 0; max-height: min(45dvh, 26rem); overflow: auto; }
+.notification-panel li { display: grid; justify-items: start; padding: .5rem; gap: .3rem; border-bottom: 1px solid #edece7; }
+.notification-panel li[data-unread='true'] { background: #eaf4ec; }
+.notification-panel li a { color: #07382c; }
+@media (max-width: 800px) { .notification-panel { position: fixed; left: .8rem; top: 5.4rem; } }

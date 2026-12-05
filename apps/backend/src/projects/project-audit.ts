@@ -98,6 +98,8 @@ const auditFields = {
     'isActive',
   ],
   MaterialRequest: ['id', 'projectId', 'siteId', 'status', 'fulfilledItems'],
+  Transfer: ['status', 'sourceLocationId', 'destinationLocationId', 'dispatchedAt', 'completedAt',
+    'driverId', 'approvalRequestId', 'arrivalSource', 'usableQuantity', 'damagedQuantity', 'quarantinedQuantity', 'outstanding', 'notes'],
   MaterialBatch: [
     'id',
     'materialId',
