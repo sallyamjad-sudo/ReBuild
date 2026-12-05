@@ -211,6 +211,7 @@ export default function MatchingResults({ access, item, capabilities }: { access
       <div className="mm-candidate-head"><h3>{resultLabel[selected.status]}</h3><strong>{state}</strong></div>
       <Coverage result={selected} unit={item.unit} />
       {selected.expiresAt && <p>Expires {new Date(selected.expiresAt).toLocaleString()}</p>}
+      {state === 'Confirmed' && <a className="matching-logistics-link" href={`/transfer-logistics/${item.id}`}>Open transfer logistics</a>}
       {state && canConfirm && selected.id && (selected.status === 'FULL_MATCH' || selected.status === 'PARTIAL_MATCH') &&
         <ConfirmationControls state={state} busy={busy} pending={confirmMutation.busy} unit={item.unit}
           error={confirmationResultId === selected.id ? confirmMutation.error : undefined}

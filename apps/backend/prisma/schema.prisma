@@ -522,6 +522,7 @@ enum ReservationStatus {
   CONSUMED
   EXPIRED
   CANCELLED
+  IN_TRANSIT
 }
 
 // 19. Reservation
@@ -562,6 +563,8 @@ enum TransferStatus {
   PARTIALLY_RECEIVED
   COMPLETED
   CANCELLED
+  READY_TO_DISPATCH
+  ARRIVED
 }
 
 // 20. Transfer
@@ -583,11 +586,70 @@ model Transfer {
   destinationLocation InventoryLocation @relation("Transfer_destinationLocationId", fields: [destinationLocationId], references: [id], onDelete: Restrict)
   requestedBy         User              @relation("Transfer_requestedById", fields: [requestedById], references: [id], onDelete: Restrict)
   transferItems       TransferItem[]    @relation("TransferItem_transferId")
+  logistics           TransferLogistics?
 
   @@index([companyId])
   @@index([sourceLocationId])
   @@index([destinationLocationId])
   @@index([requestedById])
+}
+
+model TransferLogistics {
+  transferId    String   @id @db.Uuid
+  route         Json     @db.JsonB
+  demoStartedAt DateTime?
+  demoElapsedMs Int?
+  demoAllowed   Boolean @default(false)
+  accountingVersion Int @default(1)
+  driverId String? @db.Uuid
+  preparedById String? @db.Uuid
+  approvalRequestId String? @unique @db.Uuid
+  geofenceCount Int @default(0)
+  arrivalSource String? @db.VarChar(12)
+  expectedArrivalAt DateTime?
+  delayNotifiedAt DateTime?
+  driver User? @relation("TransferDriver", fields: [driverId], references: [id], onDelete: Restrict)
+  approvalRequest ApprovalRequest? @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  transfer      Transfer @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  events        TransferLogisticsEvent[]
+  receipts      TransferReceipt[]
+
+  @@index([driverId])
+}
+
+enum TransferLogisticsEventType {
+  PLANNED
+  READY
+  DISPATCHED
+  DEMO_STARTED
+  DEMO_STOPPED
+  LIVE_LOCATION
+  MANUAL_LOCATION
+  ARRIVED
+  COMPLETED
+  CANCELLED
+  APPROVAL_REQUESTED
+  APPROVED
+  REJECTED
+  DRIVER_ASSIGNED
+  GPS_ARRIVED
+  DEMO_ARRIVED
+  PARTIAL_RECEIPT
+}
+
+model TransferLogisticsEvent {
+  id          String                     @id @default(uuid()) @db.Uuid
+  transferId  String                     @db.Uuid
+  actorUserId String                     @db.Uuid
+  type        TransferLogisticsEventType
+  occurredAt  DateTime                   @default(now())
+  latitude    Float?
+  longitude   Float?
+  accuracyMeters Float?
+  observedAt DateTime?
+  logistics   TransferLogistics @relation(fields: [transferId], references: [transferId], onDelete: Restrict)
+
+  @@index([transferId, occurredAt, id])
 }
 
 // 21. TransferItem
@@ -599,6 +661,8 @@ model TransferItem {
   plannedQuantity          Decimal @db.Decimal(18, 3)
   dispatchedQuantity       Decimal @default(0) @db.Decimal(18, 3)
   receivedQuantity         Decimal @default(0) @db.Decimal(18, 3)
+  receivedDamagedQuantity Decimal @default(0) @db.Decimal(18, 3)
+  receivedQuarantinedQuantity Decimal @default(0) @db.Decimal(18, 3)
   damagedInTransitQuantity Decimal @default(0) @db.Decimal(18, 3)
   notes                    String? @db.Text
 
@@ -609,6 +673,20 @@ model TransferItem {
   @@index([transferId])
   @@index([reservationId])
   @@index([batchId])
+}
+
+model TransferReceipt {
+  id String @id @default(uuid()) @db.Uuid
+  transferId String @db.Uuid
+  requestKey String @db.Uuid
+  actorUserId String @db.Uuid
+  usableQuantity Decimal @db.Decimal(18, 3)
+  damagedQuantity Decimal @db.Decimal(18, 3)
+  quarantinedQuantity Decimal @db.Decimal(18, 3)
+  notes String? @db.Text
+  receivedAt DateTime @default(now())
+  logistics TransferLogistics @relation(fields: [transferId], references: [transferId], onDelete: Restrict)
+  @@unique([transferId, requestKey])
 }
 
 // ==========================================
@@ -688,6 +766,7 @@ model ApprovalRequest {
   resolutionReason String? @db.Text
   resolvedById String? @db.Uuid
   stockAdjustment StockAdjustmentRequest?
+  transferLogistics TransferLogistics?
   id               String                       @id @default(uuid()) @db.Uuid
   workflowId       String                       @db.Uuid
   requestedById    String                       @db.Uuid
@@ -1085,6 +1164,9 @@ enum UserStatus {
 
 // 34. User
 model User {
+  driverShipments TransferLogistics[] @relation("TransferDriver")
+  notifications Notification[]
+  pushSubscriptions WebPushSubscription[]
   stockAdjustmentRequests StockAdjustmentRequest[]
   reviewedInventoryInspections InventoryInspection[] @relation("InventoryInspection_reviewedById")
   id              String     @id @default(uuid()) @db.Uuid
@@ -1122,6 +1204,34 @@ model User {
   documentRecords      DocumentRecord[]      @relation("DocumentRecord_uploadedById")
 
   purchaseReceiptLines PurchaseReceiptLine[]
+}
+
+model Notification {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  companyId String @db.Uuid
+  eventType String @db.VarChar(80)
+  eventKey String @db.VarChar(180)
+  resourceType String @db.VarChar(20)
+  resourceId String @db.Uuid
+  requestItemId String? @db.Uuid
+  createdAt DateTime @default(now())
+  readAt DateTime?
+  pushAttemptedAt DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@unique([userId, eventKey])
+  @@index([userId, createdAt])
+  @@index([pushAttemptedAt, createdAt])
+}
+
+model WebPushSubscription {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  endpointHash String @unique @db.VarChar(64)
+  encryptedSubscription String @db.Text
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
 }
 
 enum CompanyMemberStatus {

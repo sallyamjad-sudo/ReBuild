@@ -33,7 +33,7 @@ const child = spawn(process.execPath, commands[action], {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: url.href, JWT_SECRET: randomBytes(32).toString('hex'),
     ...(action === 'serve' ? { HOST: '127.0.0.1', PORT: process.env.PORT ?? '3015' } : {}),
-    RUN_DB_INTEGRATION: '1' },
+    RUN_DB_INTEGRATION: action === 'test' || action === 'http' ? '1' : '0' },
 });
 child.on('error', (error) => { console.error(error.message); process.exitCode = 1; });
 child.on('exit', (code) => { process.exitCode = code ?? 1; });

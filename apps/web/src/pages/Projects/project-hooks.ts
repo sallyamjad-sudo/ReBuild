@@ -16,8 +16,9 @@ export function useQuery<T>(
   revision = 0,
   {
     keepDataOnRefresh = false,
+    retainDataOnTransientError = false,
     decode,
-  }: { keepDataOnRefresh?: boolean; decode?: (payload: unknown) => T } = {},
+  }: { keepDataOnRefresh?: boolean; retainDataOnTransientError?: boolean; decode?: (payload: unknown) => T } = {},
 ) {
   const { session, expire } = access
   const [result, setResult] = useState<QueryResult<T>>()
@@ -34,11 +35,15 @@ export function useQuery<T>(
         (error: unknown) => {
           if (abort.signal.aborted) return
           if (error instanceof ApiError && error.status === 401) expire()
-          else setResult({ path, session, revision, error })
+          else setResult(previous => ({
+            path, session, revision, error,
+            data: retainDataOnTransientError && (!(error instanceof ApiError) || error.status >= 500) &&
+              previous?.path === path && previous.session === session ? previous.data : undefined,
+          }))
         },
       )
     return () => abort.abort()
-  }, [revision, path, session, expire, decode])
+  }, [revision, path, session, expire, decode, retainDataOnTransientError])
   if (result?.path !== path || result?.session !== session) return undefined
   if (
     result.revision === revision ||

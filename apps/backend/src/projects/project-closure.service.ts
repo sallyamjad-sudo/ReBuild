@@ -6,8 +6,7 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import type { Prisma } from '../generated/prisma/client.js';
 
 const openRequests = ['DRAFT', 'SUBMITTED', 'PARTIALLY_FULFILLED'] as const;
-const pendingTransfers = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'] as const;
-const transit = ['IN_TRANSIT', 'PARTIALLY_RECEIVED'] as const;
+const pendingTransfers = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'READY_TO_DISPATCH'] as const;
 
 export type ClosureCheck = {
   id: string;
@@ -203,9 +202,8 @@ export class ProjectClosureService {
       db.transfer.count({
         where: { ...transfer, status: { in: [...pendingTransfers] } },
       }),
-      ...transit.map((status) =>
-        db.transfer.count({ where: { ...transfer, status } }),
-      ),
+      db.transfer.count({ where: { ...transfer, status: { in: ['IN_TRANSIT', 'ARRIVED'] } } }),
+      db.transfer.count({ where: { ...transfer, status: 'PARTIALLY_RECEIVED' } }),
       db.inventoryStock.count({
         where: { ...stock, usableQuantity: { gt: 0 } },
       }),

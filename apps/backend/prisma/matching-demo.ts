@@ -10,7 +10,7 @@ if (!['localhost', '127.0.0.1'].includes(url.hostname) || url.port !== '15433' |
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) });
 const label = randomUUID().slice(0, 8);
 const when = (days: number) => Date.parse(new Date().toISOString().slice(0, 10)) + days * 86_400_000;
-const users = await Promise.all(['manager', 'requester', 'confirmer', 'restricted'].map(async (role) => {
+const users = await Promise.all(['manager', 'requester', 'confirmer', 'restricted', 'driver', 'approver', 'unassigned-driver'].map(async (role) => {
   const password = randomBytes(18).toString('base64url');
   return { role, email: `matching-${role}-${label}@example.invalid`, password, passwordHash: await hash(password) };
 }));
@@ -19,11 +19,16 @@ const matching = ['read', 'run', 'confirm'].map(action => `material_matching.${a
 const read = ['material_requests.read', 'material_matching.read'];
 const source = ['reservation.create'];
 const inventory = ['inventory_stock.read', 'material_batches.read', 'projects.read', 'projects.sites.read', 'projects.warehouses.read'];
+const logistics = ['reservation.read', 'stock_movement.create', 'stock_movement.read', 'transfer.receive', 'transfer.demo',
+  'approval.request.read', 'approval.request.cancel'];
 const capabilities = [
-  [...requests, ...matching, ...source, ...inventory],
+  [...requests, ...matching, ...source, ...inventory, ...logistics],
   [...requests, ...matching.filter(code => !code.endsWith('.confirm')), ...source],
   [...read, 'material_matching.confirm', ...source, ...inventory],
   [],
+  ['transfer.drive'],
+  ['approval.request.read', 'approval.request.decide', 'approval.transfer.approve'],
+  ['transfer.drive'],
 ];
 
 try {
@@ -38,18 +43,23 @@ try {
       permissionIds.set(code, permission.id);
     }
     const company = await tx.company.create({ data: { name: `Matching QA ${label}`, status: 'ACTIVE' } });
+    await tx.approvalWorkflow.create({ data: {
+      companyId: company.id, name: 'QA transfer release', operationType: 'TRANSFER', isActive: true,
+      approvalSteps: { create: { stepOrder: 1, name: 'Verify dispatch plan', minimumApprovals: 1,
+        isRequired: true, requiredPermissionId: permissionIds.get('approval.transfer.approve')! } },
+    } });
     const project = await tx.project.create({ data: { companyId: company.id, code: 'MATCH-TOWER', name: 'Harbor Tower', status: 'ACTIVE' } });
     const other = await tx.project.create({ data: { companyId: company.id, code: 'MATCH-CIVIC', name: 'Civic Centre', status: 'ACTIVE' } });
     const site = await tx.site.create({ data: { projectId: project.id, name: 'Harbor East', status: 'ACTIVE',
       latitude: '32.067', longitude: '34.771' } });
     const annex = await tx.site.create({ data: { projectId: project.id, name: 'Harbor Annex', status: 'ACTIVE' } });
-    await tx.site.create({ data: { projectId: other.id, name: 'Civic East', status: 'ACTIVE', latitude: '32.095', longitude: '34.800' } });
+    const civic = await tx.site.create({ data: { projectId: other.id, name: 'Civic East', status: 'ACTIVE', latitude: '32.095', longitude: '34.800' } });
     const warehouse = await tx.warehouse.create({ data: { companyId: company.id, projectId: project.id,
       name: 'Harbor Warehouse', warehouseType: 'PROJECT', latitude: '32.073', longitude: '34.773' } });
     const central = await tx.warehouse.create({ data: { companyId: company.id, name: 'Central Distribution',
       warehouseType: 'CENTRAL', latitude: '32.093', longitude: '34.784' } });
     const locations = [];
-    for (const link of [{ siteId: site.id }, { siteId: annex.id }, { warehouseId: warehouse.id }, { warehouseId: central.id }]) {
+    for (const link of [{ siteId: site.id }, { siteId: annex.id }, { warehouseId: warehouse.id }, { warehouseId: central.id }, { siteId: civic.id }]) {
       locations.push(await tx.inventoryLocation.create({ data: { companyId: company.id, ...link } }));
     }
     const accountIds: string[] = [];
@@ -155,6 +165,19 @@ try {
     await request('16 Safe confirmation', confirmable.id, '20');
     await request('17 Scope isolation (NO_MATCH)', filler.id, '5');
     await request('18 Required-by date rejects early expiry', filter.id, '10', { requiredBy: 14 });
+    const waterproofing = await material('LOGISTICS', 'Waterproofing membrane', 'Roll stock for the Harbor East podium');
+    await stock((await batch(waterproofing.id, 'HARBOR-WP-19', 100)).id, 2, '16.500');
+    await stock((await batch(waterproofing.id, 'CIVIC-WP-19', 70)).id, 4, '15.000');
+    await request('19 Transfer logistics demo', waterproofing.id, '24.500');
+    const brackets = await material('DRIVER', 'Facade brackets', 'Driver tracking and geofence QA');
+    await stock((await batch(brackets.id, 'CIVIC-GPS-20', 100)).id, 4, '9.5');
+    await request('20 Driver GPS and arrival', brackets.id, '9.5');
+    const insulation = await material('RECEIPT', 'Rigid insulation', 'Partial and damaged receipt QA');
+    await stock((await batch(insulation.id, 'HARBOR-RECEIPT-21', 100)).id, 2, '12');
+    await request('21 Partial and damaged receipt', insulation.id, '12');
+    const grout = await material('CANCEL', 'Anchor grout', 'Cancellation and restricted QA');
+    await stock((await batch(grout.id, 'HARBOR-CANCEL-22', 100)).id, 2, '7');
+    await request('22 Cancel or reject a plan', grout.id, '7');
     await request('Smoke clock and authentication', rebar.id, '1', { alternatives: true, description: 'حديد تسليح مضلع' });
     return { label, companyId: company.id, company: company.name, project: project.name, site: site.name, examples, policies: [
       { companyId: company.id, requestedCode: rebar.code, alternativeCode: alt.code, reference: 'QA synthetic substitution MM-01' },

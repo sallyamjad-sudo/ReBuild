@@ -889,7 +889,7 @@ async findAll(
       const [active, transfers] = await Promise.all([
         tx.reservation.count({ where: { ...reservation, status: 'ACTIVE' } }),
         tx.transfer.count({ where: {
-          status: { in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_TRANSIT', 'PARTIALLY_RECEIVED'] },
+          status: { in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'READY_TO_DISPATCH', 'IN_TRANSIT', 'ARRIVED', 'PARTIALLY_RECEIVED'] },
           transferItems: { some: { reservation } },
         } }),
       ]);

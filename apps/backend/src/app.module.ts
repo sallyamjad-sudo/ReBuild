@@ -21,6 +21,8 @@ import { MaterialRequestsModule } from './material-requests/material-requests.mo
 import { MaterialMatchingModule } from './material-matching/material-matching.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
+import { TransferLogisticsModule } from './transfer-logistics/transfer-logistics.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 
 @Module({
   imports: [
@@ -45,6 +47,8 @@ import { ApprovalsModule } from './approvals/approvals.module.js';
     MaterialMatchingModule,
     InventoryModule,
     ApprovalsModule,
+    TransferLogisticsModule,
+    NotificationsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

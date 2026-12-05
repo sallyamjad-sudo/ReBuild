@@ -18,6 +18,9 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  { code: 'transfer.drive', resource: 'transfer', action: 'drive', description: 'Operate assigned shipments' },
+  { code: 'transfer.receive', resource: 'transfer', action: 'receive', description: 'Verify and receive deliveries at authorized sites' },
+  { code: 'transfer.demo', resource: 'transfer', action: 'demo', description: 'Run approved logistics simulations' },
   ...approvalCodes.map((code) => ({
     code,
     resource: 'approval',

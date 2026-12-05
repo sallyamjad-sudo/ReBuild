@@ -84,7 +84,7 @@ export async function loadMatchingContext(
   }
   const technical = compileRequirements(item.technicalRequirements, item.material);
   const covered = await db.reservation.findMany({
-    where: { requestItemId: item.id, status: { in: ['ACTIVE', 'CONSUMED'] } },
+    where: { requestItemId: item.id, status: { in: ['ACTIVE', 'IN_TRANSIT', 'CONSUMED'] } },
     orderBy: { id: 'asc' },
     select: { id: true, status: true, quantity: true, inventoryStock: {
       select: { batchId: true, batch: { select: { materialId: true } }, location: { select: { companyId: true } } },

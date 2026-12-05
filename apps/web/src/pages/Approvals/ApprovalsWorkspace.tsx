@@ -76,6 +76,15 @@ type Request = Pick<
   operationType: string
   workflow: { name: string; version: number }
   operation: {
+    kind: 'TRANSFER'
+    material: { name: string; baseUnit: string }
+    locationName: string
+    destinationName: string
+    companyName?: string
+    batchCode: string
+    quantity: string
+    shipmentHref: string
+  } | {
     kind: 'DIRECT' | 'RECONCILIATION'
     material: { name: string; baseUnit: string }
     companyName: string
@@ -105,9 +114,14 @@ function dateTime(value: string) {
 }
 
 function title(request: Request) {
-  return request.operation.kind === 'DIRECT'
+  return request.operation.kind === 'TRANSFER' ? 'Transfer dispatch' : request.operation.kind === 'DIRECT'
     ? 'Stock adjustment'
     : 'Inspection reconciliation'
+}
+
+function requestStatus(request: Request) {
+  return request.operation.kind === 'TRANSFER' && request.status === 'APPROVED' && request.executionStatus === 'EXECUTED'
+    ? 'Approved for preparation' : approvalStatus(request)
 }
 
 export default function ApprovalsWorkspace({ access }: { access: Access }) {
@@ -159,7 +173,8 @@ export default function ApprovalsWorkspace({ access }: { access: Access }) {
           </nav>
           {notification && (
             <div role="status" className="pm-feedback">
-              <strong>{approvalStatus(notification)}</strong>
+              <strong>{notification.operationType === 'TRANSFER' && notification.executionStatus === 'EXECUTED'
+                ? 'Transfer approved for preparation' : approvalStatus(notification)}</strong>
               {notification.failureReason && (
                 <p>{notification.failureReason}</p>
               )}
@@ -321,7 +336,7 @@ function Requests({
                       {title(request)} · {request.operation.material.name}
                     </a>
                     <p>
-                      {request.operation.companyName} ·{' '}
+                      {request.operation.kind === 'TRANSFER' ? request.operation.destinationName : request.operation.companyName} ·{' '}
                       {request.operation.locationName} ·{' '}
                       {dateTime(request.requestedAt)}
                     </p>
@@ -386,10 +401,11 @@ function RequestDetail({
       <section className="pm-panel">
         <div className="pm-heading">
           <h2>{title(request)}</h2>
-          <strong>{approvalStatus(request)}</strong>
+          <strong>{requestStatus(request)}</strong>
         </div>
         <p>
-          {operation.companyName} · {operation.locationName}
+          {operation.kind === 'TRANSFER' ? `${operation.locationName} → ${operation.destinationName}`
+            : `${operation.companyName} · ${operation.locationName}`}
         </p>
         <p>
           {operation.material.name} · Batch {operation.batchCode}
@@ -402,9 +418,9 @@ function RequestDetail({
           Requested by {request.requestedBy.firstName}{' '}
           {request.requestedBy.lastName}
         </p>
-        <p>
-          <strong>Reason</strong> {operation.reason}
-        </p>
+        {operation.kind === 'TRANSFER'
+          ? <p><strong>Quantity</strong> {operation.quantity} {operation.material.baseUnit}</p>
+          : <p><strong>Reason</strong> {operation.reason}</p>}
         {request.failureReason && (
           <p className="pm-feedback pm-error">{request.failureReason}</p>
         )}
@@ -414,12 +430,13 @@ function RequestDetail({
         {request.completedAt && (
           <p>Approval resolved {dateTime(request.completedAt)}</p>
         )}
-        {request.executedAt && (
+        {request.executedAt && operation.kind !== 'TRANSFER' && (
           <p>
             Stock updated {dateTime(request.executedAt)} ·{' '}
             {operation.movementIds.length} recorded movements
           </p>
         )}
+        {operation.kind === 'TRANSFER' ? <a href={operation.shipmentHref}>View shipment</a> : <>
         <table className="approval-balances">
           <caption>Stock balances in {operation.material.baseUnit}</caption>
           <thead>
@@ -452,6 +469,7 @@ function RequestDetail({
             ? 'View inventory inspections'
             : 'View stock record'}
         </a>
+        </>}
       </section>
       <section className="pm-panel">
         <h2>Approval timeline</h2>

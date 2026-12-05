@@ -44,3 +44,13 @@
 .mm-mode { font-weight: 600; }
 .mm-workspace summary { cursor: pointer; }
 .mm-request-picker { margin-top: 0.75rem; }
+.pm-root .matching-logistics-link {
+  display: inline-block;
+  width: fit-content;
+  padding: .52rem .8rem;
+  border-radius: .45rem;
+  color: white;
+  background: var(--pm-green);
+  font-weight: 700;
+  text-decoration: none;
+}

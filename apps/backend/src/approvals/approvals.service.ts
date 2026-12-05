@@ -27,6 +27,12 @@ import {
 } from '../projects/project-input.js';
 import { serializable } from '../projects/project-policy.js';
 import { StockMovementsService } from '../stock-movements/stock-movements.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+import {
+  logisticsPermissions,
+  notifyApprovers,
+} from '../transfer-logistics/logistics-authorization.js';
+import { auditProject } from '../projects/project-audit.js';
 import {
   isPending,
   liveStatuses,
@@ -48,10 +54,30 @@ import {
 } from './stock-adjustment.js';
 
 const allAuthorities = operationTypes.flatMap(authorityCodes);
-const workspaceCodes = [...approvalCodes, ...reconciliationPermissions];
+const workspaceCodes = [
+  ...approvalCodes,
+  ...reconciliationPermissions,
+  logisticsPermissions.execute,
+];
 const requestDetails = {
   ...requestInclude,
   requestedBy: { select: { firstName: true, lastName: true } },
+  transferLogistics: {
+    include: {
+      transfer: {
+        include: {
+          sourceLocation: { include: locationScopeRelations },
+          destinationLocation: { include: locationScopeRelations },
+          transferItems: {
+            include: {
+              batch: { include: { material: true } },
+              reservation: { select: { requestItemId: true } },
+            },
+          },
+        },
+      },
+    },
+  },
   approvalStepInstances: {
     ...requestInclude.approvalStepInstances,
     include: {
@@ -99,6 +125,7 @@ export class ApprovalsService {
     private readonly auth: AuthorizationService,
     private readonly movements: StockMovementsService,
     private readonly inventory: InventoryControlService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async context(actor: string) {
@@ -257,6 +284,13 @@ export class ApprovalsService {
     }
     return serializable(this.prisma, async (tx) => {
       const { request } = await this.load(tx, actor, id, true);
+      if (request.operationType === 'TRANSFER')
+        return {
+          ...approvalOutcome(
+            await this.actOnTransfer(tx, request, actor, action),
+          ),
+          operationType: 'TRANSFER' as const,
+        };
       const { scope, stock } = this.verifiedStock(request);
       const result = await transitionApproval(
         tx,
@@ -304,8 +338,28 @@ export class ApprovalsService {
       );
       return scopes.length ? { OR: scopes } : { id: { in: [] } };
     };
-    const at = (...codes: readonly string[]) => ({
-      stockAdjustment: { location: { AND: codes.map(locations) } },
+    const at = (
+      ...codes: readonly string[]
+    ): Prisma.ApprovalRequestWhereInput => ({
+      AND: [
+        {
+          OR: [
+            {
+              operationType: 'STOCK_ADJUSTMENT',
+              stockAdjustment: { location: { AND: codes.map(locations) } },
+            },
+            {
+              operationType: 'TRANSFER',
+              transferLogistics: {
+                transfer: {
+                  sourceLocation: { AND: codes.map(locations) },
+                  destinationLocation: { AND: codes.map(locations) },
+                },
+              },
+            },
+          ],
+        },
+      ],
     });
     const mine: Prisma.ApprovalRequestWhereInput = {
       requestedById: actor,
@@ -320,6 +374,12 @@ export class ApprovalsService {
           AND: [
             at(...reconciliationPermissions),
             { stockAdjustment: { kind: 'RECONCILIATION' } },
+          ],
+        },
+        {
+          AND: [
+            at(logisticsPermissions.execute),
+            { operationType: 'TRANSFER' },
           ],
         },
       ],
@@ -363,8 +423,6 @@ export class ApprovalsService {
       : [];
     return {
       engineManaged: true,
-      operationType: 'STOCK_ADJUSTMENT',
-      stockAdjustment: { isNot: null },
       OR:
         view === 'mine'
           ? [mine, { requestedById: actor, ...history }]
@@ -412,7 +470,14 @@ export class ApprovalsService {
   }
 
   private present(request: Request, actor: string, grants: Grants) {
-    const { scope, stock } = this.verifiedStock(request);
+    const logistics =
+      request.operationType === 'TRANSFER'
+        ? this.verifiedTransfer(request)
+        : null;
+    const stockOperation = logistics ? null : this.verifiedStock(request);
+    const scopes = logistics?.scopes ?? [stockOperation!.scope];
+    const allowed = (code: string) =>
+      scopes.every((scope) => this.has(grants, code, scope));
     const stages = request.approvalStepInstances.map((step) => {
       const { approvalStep, decisions, ...stage } = step;
       return {
@@ -431,20 +496,6 @@ export class ApprovalsService {
     );
     const authority = active?.approvalStep.requiredPermission;
     const pending = isPending(request.status);
-    const {
-      inventoryStockId,
-      locationId,
-      kind,
-      reason,
-      quantity,
-      condition,
-      subtract,
-      expectedRevision,
-      originalBalances,
-      targetBalances,
-      inspectionId,
-      movements,
-    } = stock;
     const {
       id,
       workflow,
@@ -476,33 +527,31 @@ export class ApprovalsService {
       resolutionReason,
       resolvedById,
       stages,
-      operation: {
-        id: stock.id,
-        kind,
-        inventoryStockId,
-        locationId,
-        reason,
-        quantity,
-        condition,
-        subtract,
-        expectedRevision: expectedRevision.toString(),
-        originalBalances,
-        targetBalances,
-        inspectionId,
-        locationName:
-          stock.location.site?.name ?? stock.location.warehouse?.name,
-        companyName: stock.location.company.name,
-        projectId: scope.projectId,
-        ...stock.inventoryStock.batch,
-        movementIds: movements.map((item) => item.id),
-      },
+      operation: logistics
+        ? {
+            id: logistics.transfer.id,
+            kind: 'TRANSFER',
+            quantity: logistics.line.plannedQuantity,
+            batchCode: logistics.line.batch.batchCode,
+            material: logistics.line.batch.material,
+            locationName:
+              logistics.transfer.sourceLocation.site?.name ??
+              logistics.transfer.sourceLocation.warehouse?.name,
+            destinationName: logistics.transfer.destinationLocation.site?.name,
+            shipmentHref:
+              '/transfer-logistics/' +
+              logistics.line.reservation.requestItemId +
+              '?shipment=' +
+              logistics.transfer.id,
+          }
+        : this.presentStock(stockOperation!),
       capabilities: {
-        canCancel: pending && this.has(grants, p.cancel, scope),
+        canCancel: pending && allowed(p.cancel),
         canSkip:
           pending &&
           !!active &&
           !active.approvalStep.isRequired &&
-          this.has(grants, p.skip, scope),
+          allowed(p.skip),
         canDecide:
           pending &&
           !!active &&
@@ -512,9 +561,156 @@ export class ApprovalsService {
           !active.decisions.some(
             (decision) => decision.decidedById === actor,
           ) &&
-          this.has(grants, p.decide, scope) &&
-          this.has(grants, authority.code, scope),
+          allowed(p.decide) &&
+          allowed(authority.code),
       },
     };
+  }
+
+  private presentStock({
+    stock,
+    scope,
+  }: ReturnType<ApprovalsService['verifiedStock']>) {
+    const {
+      inventoryStockId,
+      locationId,
+      kind,
+      reason,
+      quantity,
+      condition,
+      subtract,
+      expectedRevision,
+      originalBalances,
+      targetBalances,
+      inspectionId,
+      movements,
+    } = stock;
+    return {
+      id: stock.id,
+      kind,
+      inventoryStockId,
+      locationId,
+      reason,
+      quantity,
+      condition,
+      subtract,
+      expectedRevision: expectedRevision.toString(),
+      originalBalances,
+      targetBalances,
+      inspectionId,
+      locationName: stock.location.site?.name ?? stock.location.warehouse?.name,
+      companyName: stock.location.company.name,
+      projectId: scope.projectId,
+      ...stock.inventoryStock.batch,
+      movementIds: movements.map((item) => item.id),
+    };
+  }
+
+  private verifiedTransfer(request: Request) {
+    const transfer = request.transferLogistics?.transfer;
+    const line = transfer?.transferItems[0];
+    if (
+      !transfer ||
+      !line ||
+      transfer.id !== request.operationId ||
+      transfer.companyId !== request.workflow.companyId
+    )
+      throw new NotFoundException('Approval request not found');
+    const scopes = [
+      inventoryLocationScope(transfer.sourceLocation),
+      inventoryLocationScope(transfer.destinationLocation),
+    ];
+    if (scopes.some((scope) => scope.companyId !== transfer.companyId))
+      throw new NotFoundException('Approval request not found');
+    return { transfer, line, scopes };
+  }
+
+  private async actOnTransfer(
+    tx: Prisma.TransactionClient,
+    request: Request,
+    actor: string,
+    action: ApprovalAction,
+  ) {
+    const { transfer, line, scopes } = this.verifiedTransfer(request);
+    const operation = {
+      type: 'TRANSFER' as const,
+      id: transfer.id,
+      requesterId: request.requestedById,
+      scopes,
+    };
+    const result = await transitionApproval(
+      tx,
+      this.auth,
+      request,
+      operation,
+      {
+        prepare: async () => {
+          for (const scope of scopes)
+            await this.auth.assertPermission(
+              request.requestedById,
+              logisticsPermissions.execute,
+              scope,
+              tx,
+            );
+          return async () => ({});
+        },
+        close: async () => {},
+      },
+      actor,
+      action,
+    );
+    if (result.currentStepOrder !== null) {
+      if (result.currentStepOrder !== request.currentStepOrder)
+        await notifyApprovers(this.notifications, tx, scopes, result);
+      return result;
+    }
+    const approved =
+      result.status === 'APPROVED' && result.executionStatus === 'EXECUTED';
+    const status = approved
+      ? 'APPROVED'
+      : result.status === 'CANCELLED'
+        ? 'CANCELLED'
+        : 'REJECTED';
+    await tx.transfer.update({
+      where: { id: transfer.id },
+      data: { status, approvedAt: approved ? new Date() : undefined },
+    });
+    await tx.transferLogisticsEvent.create({
+      data: { transferId: transfer.id, actorUserId: actor, type: status },
+    });
+    for (const projectId of new Set(scopes.map((scope) => scope.projectId)))
+      await auditProject(tx, {
+        companyId: transfer.companyId,
+        projectId,
+        actorUserId: actor,
+        entityType: 'Transfer',
+        entityId: transfer.id,
+        action: 'TRANSFER_' + status,
+        before: { status: transfer.status },
+        after: { status, approvalRequestId: result.id },
+      });
+    await this.notifications.enqueue(tx, {
+      companyId: transfer.companyId,
+      eventType: approved
+        ? 'TRANSFER_APPROVED'
+        : status === 'CANCELLED'
+          ? 'TRANSFER_CANCELLED'
+          : 'TRANSFER_REJECTED',
+      eventKey: transfer.id + ':approval:' + status,
+      resourceType: 'TRANSFER',
+      resourceId: transfer.id,
+      requestItemId: line.reservation.requestItemId,
+      recipientIds: [request.requestedById, transfer.requestedById],
+    });
+    if (status !== 'APPROVED' && request.transferLogistics?.driverId)
+      await this.notifications.enqueue(tx, {
+        companyId: transfer.companyId,
+        eventType: 'TRANSFER_CANCELLED',
+        eventKey: transfer.id + ':driver:cancelled',
+        resourceType: 'DRIVER',
+        resourceId: transfer.id,
+        recipientIds: [request.transferLogistics.driverId],
+      });
+    return result;
   }
 }
