@@ -22,6 +22,7 @@ enum CompanyStatus {
 
 // 1. Company
 model Company {
+  damageAlertSettings DamageAlertSettings?
   stockAdjustmentRequests StockAdjustmentRequest[]
   ownedMaterialBatches MaterialBatch[]
   id        String        @id @default(uuid()) @db.Uuid
@@ -527,6 +528,7 @@ enum ReservationStatus {
 
 // 19. Reservation
 model Reservation {
+  damageImpacts DamageReservationImpact[]
   id                  String            @id @default(uuid()) @db.Uuid
   requestItemId       String            @db.Uuid
   inventoryStockId    String            @db.Uuid
@@ -676,6 +678,7 @@ model TransferItem {
 }
 
 model TransferReceipt {
+  damageReport DamageReport?
   id String @id @default(uuid()) @db.Uuid
   transferId String @db.Uuid
   requestKey String @db.Uuid
@@ -759,6 +762,7 @@ enum ApprovalRequestStatus {
 
 // 24. ApprovalRequest
 model ApprovalRequest {
+  wasteRecord WasteRecord?
   engineManaged Boolean @default(false)
   executionStatus ApprovalExecutionStatus?
   executedAt DateTime?
@@ -918,6 +922,19 @@ enum DamageReportStatus {
 
 // 27. DamageReport
 model DamageReport {
+  reportCode        String? @unique @db.VarChar(24)
+  // Null for historical rows whose condition ownership was never recorded.
+  sourceCondition   DamageStockCondition?
+  heldQuantity      Decimal? @db.Decimal(18, 3)
+  requestKey        String? @db.Uuid
+  requestFingerprint String? @db.VarChar(64)
+  receiptId         String? @unique @db.Uuid
+  inspectionId      String? @db.Uuid
+  receipt           TransferReceipt? @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  inspection        InventoryInspection? @relation(fields: [inspectionId], references: [id], onDelete: Restrict)
+  events            DamageEvent[]
+  evidence          DamageEvidence[]
+  reservationImpacts DamageReservationImpact[]
   id               String             @id @default(uuid()) @db.Uuid
   companyId        String             @db.Uuid
   inventoryStockId String             @db.Uuid
@@ -937,6 +954,14 @@ model DamageReport {
   @@index([companyId])
   @@index([inventoryStockId])
   @@index([reportedById])
+  @@unique([reportedById, requestKey])
+  @@index([inventoryStockId, sourceCondition])
+  @@index([companyId, reportedAt])
+}
+
+enum DamageStockCondition {
+  QUARANTINED
+  DAMAGED
 }
 
 enum DamageAssessmentCondition {
@@ -948,6 +973,12 @@ enum DamageAssessmentCondition {
 
 // 28. DamageAssessment
 model DamageAssessment {
+  permittedOperations String[] @default([])
+  restrictions        String? @db.Text
+  alternativeApplication String? @db.Text
+  reuseCleared Boolean @default(false)
+  decisionRuns DamageDecisionRun[]
+  evidence DamageEvidence[]
   id               String                    @id @default(uuid()) @db.Uuid
   damageReportId   String                    @db.Uuid
   assessedById     String                    @db.Uuid
@@ -979,10 +1010,29 @@ enum MaterialRecoveryStatus {
   COMPLETED
   REJECTED
   CANCELLED
+  PROCESSING
+  VERIFIED
 }
 
 // 29. MaterialRecovery
 model MaterialRecovery {
+  estimatedCost Decimal? @db.Decimal(18, 2)
+  actualCost Decimal? @db.Decimal(18, 2)
+  currency String? @db.Char(3)
+  proposedById String? @db.Uuid
+  proposedBy User? @relation("DamageRecoveryProposer", fields: [proposedById], references: [id], onDelete: Restrict)
+  verifiedById String? @db.Uuid
+  verifiedBy User? @relation("DamageRecoveryVerifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+  completedById String? @db.Uuid
+  completedBy User? @relation("DamageRecoveryCompleter", fields: [completedById], references: [id], onDelete: Restrict)
+  verifiedAt DateTime?
+  verifiedQuantity Decimal? @db.Decimal(18, 3)
+  verificationNotes String? @db.Text
+  intendedApplication String? @db.Text
+  selectionReason String? @db.Text
+  decisionRunId String? @db.Uuid
+  decisionRun DamageDecisionRun? @relation(fields: [decisionRunId], references: [id], onDelete: Restrict)
+  evidence DamageEvidence[]
   id                 String                       @id @default(uuid()) @db.Uuid
   damageAssessmentId String                       @db.Uuid
   inventoryStockId   String                       @db.Uuid
@@ -1019,6 +1069,20 @@ enum WasteRecordStatus {
 
 // 30. WasteRecord
 model WasteRecord {
+  approvalRequestId String? @unique @db.Uuid
+  approvalRequest ApprovalRequest? @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  estimatedCost Decimal? @db.Decimal(18, 2)
+  estimatedProceeds Decimal? @db.Decimal(18, 2)
+  actualCost Decimal? @db.Decimal(18, 2)
+  actualProceeds Decimal? @db.Decimal(18, 2)
+  currency String? @db.Char(3)
+  handlingDetails String? @db.Text
+  completedById String? @db.Uuid
+  completedBy User? @relation("DamageWasteCompleter", fields: [completedById], references: [id], onDelete: Restrict)
+  decisionRunId String? @db.Uuid
+  decisionRun DamageDecisionRun? @relation(fields: [decisionRunId], references: [id], onDelete: Restrict)
+  selectionReason String? @db.Text
+  evidence DamageEvidence[]
   id                 String               @id @default(uuid()) @db.Uuid
   damageAssessmentId String?              @db.Uuid
   inventoryStockId   String               @db.Uuid
@@ -1038,6 +1102,97 @@ model WasteRecord {
   @@index([damageAssessmentId])
   @@index([inventoryStockId])
   @@index([recordedById])
+}
+
+model DamageEvent {
+  id String @id @default(uuid()) @db.Uuid
+  reportId String @db.Uuid
+  actorId String @db.Uuid
+  type String @db.VarChar(60)
+  quantity Decimal? @db.Decimal(18, 3)
+  operationId String? @db.Uuid
+  details Json? @db.JsonB
+  requestKey String? @db.Uuid
+  fingerprint String? @db.VarChar(64)
+  occurredAt DateTime @default(now())
+  report DamageReport @relation(fields: [reportId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@unique([reportId, requestKey])
+  @@index([reportId, occurredAt, id])
+}
+
+model DamageReservationImpact {
+  id String @id @default(uuid()) @db.Uuid
+  reportId String @db.Uuid
+  reservationId String @db.Uuid
+  quantity Decimal @db.Decimal(18, 3)
+  previousQuantity Decimal @db.Decimal(18, 3)
+  report DamageReport @relation(fields: [reportId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  @@unique([reportId, reservationId])
+}
+
+enum DamageEvidenceStage {
+  INITIAL
+  ASSESSMENT
+  BEFORE_RECOVERY
+  AFTER_RECOVERY
+  VERIFICATION
+  WASTE_COMPLETION
+}
+
+model DamageEvidence {
+  id String @id @default(uuid()) @db.Uuid
+  reportId String @db.Uuid
+  assessmentId String? @db.Uuid
+  recoveryId String? @db.Uuid
+  wasteId String? @db.Uuid
+  uploadedById String @db.Uuid
+  stage DamageEvidenceStage
+  filename String @db.VarChar(180)
+  mediaType String @db.VarChar(30)
+  size Int
+  width Int
+  height Int
+  description String? @db.Text
+  uploadedAt DateTime @default(now())
+  report DamageReport @relation(fields: [reportId], references: [id], onDelete: Restrict)
+  assessment DamageAssessment? @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  recovery MaterialRecovery? @relation(fields: [recoveryId], references: [id], onDelete: Restrict)
+  waste WasteRecord? @relation(fields: [wasteId], references: [id], onDelete: Restrict)
+  uploadedBy User @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  image DamageEvidenceImage?
+  @@index([reportId, stage])
+}
+
+model DamageEvidenceImage {
+  evidenceId String @id @db.Uuid
+  content Bytes
+  evidence DamageEvidence @relation(fields: [evidenceId], references: [id], onDelete: Restrict)
+}
+
+model DamageDecisionRun {
+  id String @id @default(uuid()) @db.Uuid
+  assessmentId String @db.Uuid
+  actorId String @db.Uuid
+  quantity Decimal @db.Decimal(18, 3)
+  currency String @db.Char(3)
+  inputs Json @db.JsonB
+  result Json @db.JsonB
+  createdAt DateTime @default(now())
+  assessment DamageAssessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  recoveries MaterialRecovery[]
+  wasteRecords WasteRecord[]
+  @@index([assessmentId, createdAt])
+}
+
+model DamageAlertSettings {
+  companyId String @id @db.Uuid
+  windowDays Int @default(30)
+  repeatCount Int @default(3)
+  assessmentHours Int @default(48)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
 }
 
 enum TraceabilityCodeCodeType {
@@ -1122,6 +1277,7 @@ enum InventoryInspectionStatus {
 
 // 33. InventoryInspection
 model InventoryInspection {
+  damageReports DamageReport[]
   reviewRequestKey String? @db.Uuid
   reviewFingerprint String? @db.VarChar(64)
   stockAdjustmentRequests StockAdjustmentRequest[]
@@ -1164,6 +1320,13 @@ enum UserStatus {
 
 // 34. User
 model User {
+  damageEvents DamageEvent[]
+  damageEvidence DamageEvidence[]
+  damageDecisions DamageDecisionRun[]
+  proposedRecoveries MaterialRecovery[] @relation("DamageRecoveryProposer")
+  verifiedRecoveries MaterialRecovery[] @relation("DamageRecoveryVerifier")
+  completedRecoveries MaterialRecovery[] @relation("DamageRecoveryCompleter")
+  completedWasteRecords WasteRecord[] @relation("DamageWasteCompleter")
   driverShipments TransferLogistics[] @relation("TransferDriver")
   notifications Notification[]
   pushSubscriptions WebPushSubscription[]

@@ -37,14 +37,14 @@ function RequestForm({ access, site, request, saved, close }: {
   </form>
 }
 
-function RequestDetails({ access, site, id, revision, refresh }: {
-  access: Access; site: Destination; id: string; revision: number; refresh: () => void
+function RequestDetails({ access, site, id, initialItem, revision, refresh }: {
+  access: Access; site: Destination; id: string; initialItem?: string; revision: number; refresh: () => void
 }) {
   const path = `${requestsPath}/${id}`
   const detail = useQuery<Request>(access, path, revision, { keepDataOnRefresh: true })
   const [editing, editRequest] = useState(false)
   const [itemEditor, editItem] = useState<'new' | Item>()
-  const [itemId, setItemId] = useState('')
+  const [itemId, setItemId] = useState(initialItem ?? '')
   const [savedMessage, message] = useState('')
   const mutation = useMutation(access)
   const request = detail?.data
@@ -93,8 +93,8 @@ function RequestDetails({ access, site, id, revision, refresh }: {
   </>
 }
 
-function SiteWorkspace({ access, site }: { access: Access; site: Destination }) {
-  const [selected, select] = useState('')
+function SiteWorkspace({ access, site, target }: { access: Access; site: Destination; target?: { id: string; item?: string } }) {
+  const [selected, select] = useState(target?.id ?? '')
   const [creating, create] = useState(false)
   const [revision, setRevision] = useState(0)
   const refresh = () => setRevision(value => value + 1)
@@ -124,22 +124,27 @@ function SiteWorkspace({ access, site }: { access: Access; site: Destination }) 
                 </option>)}
               </select></label>}
     </section>
-    {active && <RequestDetails key={active} access={access} site={site} id={active} revision={revision} refresh={refresh} />}
+    {active && <RequestDetails key={active} access={access} site={site} id={active}
+      initialItem={target?.id === active ? target.item : undefined} revision={revision} refresh={refresh} />}
   </>
 }
 
 export default function MatchingWorkspace({ access }: { access: Access }) {
   const context = useQuery<Destination[]>(access, '/material-matching/context')
+  const params = new URLSearchParams(globalThis.location?.search ?? '')
+  const requestId = params.get('request')
+  const linked = useQuery<Request>(access, /^[a-f0-9-]{36}$/i.test(requestId ?? '') ? requestsPath + '/' + requestId : undefined)
   const [company, chooseCompany] = useState('')
   const [project, chooseProject] = useState('')
   const [siteId, chooseSite] = useState('')
   const sites = context?.data ?? []
   const companies = [...new Map(sites.map(site => [site.project.company.id, site.project.company])).values()]
-  const companyId = company || companies[0]?.id
+  const linkedSite = sites.find(site => site.id === linked?.data?.siteId)
+  const companyId = company || linkedSite?.project.company.id || companies[0]?.id
   const projects = [...new Map(sites.filter(site => site.project.company.id === companyId).map(site => [site.project.id, site.project])).values()]
-  const projectId = project || projects[0]?.id
+  const projectId = project || (linkedSite?.project.company.id === companyId ? linkedSite?.project.id : undefined) || projects[0]?.id
   const projectSites = sites.filter(site => site.project.id === projectId)
-  const site = projectSites.find(entry => entry.id === siteId) ?? projectSites[0]
+  const site = projectSites.find(entry => entry.id === (siteId || linkedSite?.id)) ?? projectSites[0]
   return <div className="mm-workspace">
     <header className="pm-heading"><div><h1>Material matching</h1><p>Find eligible stock and reserve materials for submitted requests.</p></div></header>
     {context?.error != null ? <p role="alert">{displayError(context.error)}</p>
@@ -157,7 +162,8 @@ export default function MatchingWorkspace({ access }: { access: Access }) {
                 {projectSites.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
               </select></label>
             </section>
-            {site && <SiteWorkspace key={site.id} site={site} access={access} />}
+            {site && <SiteWorkspace key={site.id + ':' + (linked?.data?.id ?? '')} site={site} access={access}
+              target={linked?.data?.siteId === site.id && linked.data ? { id: linked.data.id, item: params.get('item') ?? undefined } : undefined} />}
           </>}
   </div>
 }

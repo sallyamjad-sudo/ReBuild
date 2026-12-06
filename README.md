@@ -6,3 +6,4 @@ Intelligent Construction Resource Management and Optimization Platform for reduc
 - [Intelligent material matching](docs/features/intelligent-material-matching.md)
 - [Reservation transfer logistics and browser demo](docs/features/reservation-transfer-logistics.md)
 - [Shared notifications](docs/features/notifications.md)
+- [Damage & Waste Management and isolated QA](docs/features/damage-waste-management.md)

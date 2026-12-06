@@ -1,3 +1,5 @@
+import { createReceiptDamage, damageStockInclude } from '../damage-waste/damage-stock.js';
+import { damagePermissions } from '../damage-waste/damage-rules.js';
 import {
   BadRequestException,
   ConflictException,
@@ -152,6 +154,8 @@ export class TransferLogisticsService
         permissions.receive,
         permissions.driver,
         permissions.demo,
+        damagePermissions.read,
+        damagePermissions.report,
       ],
       tx,
       companyId,
@@ -597,6 +601,8 @@ export class TransferLogisticsService
       canExecute: this.has(grants, execute, source, destination),
       canReceive,
       driverView,
+      canReadDamage: !driverView && this.has(grants, damagePermissions.read, destination),
+      canLinkDamage: !driverView && this.has(grants, damagePermissions.report, destination),
       canDemo:
         transfer.logistics.demoAllowed &&
         process.env.TRANSFER_DEMO_ENABLED === 'true' &&
@@ -617,6 +623,8 @@ export class TransferLogisticsService
       canReceive,
       driverView,
       canDemo,
+      canReadDamage,
+      canLinkDamage,
     } = data;
     const route = logistics.route as unknown as Route;
     const latest =
@@ -642,6 +650,14 @@ export class TransferLogisticsService
       inTransit,
     );
     const item = line.reservation.requestItem;
+    const damageReceipts = canReadDamage && line.receivedDamagedQuantity.gt(0)
+      ? await tx.transferReceipt.findMany({
+          where: { transferId: transfer.id, damagedQuantity: { gt: 0 } },
+          select: { id: true, receivedAt: true, damagedQuantity: true, damageReport: { select: { id: true, reportCode: true } } },
+          orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+          take: 30,
+        })
+      : [];
     const summary = {
       id: transfer.id,
       material: item.material.name,
@@ -690,6 +706,8 @@ export class TransferLogisticsService
       inTransitQuantity: line.dispatchedQuantity.minus(accounted),
       receivedQuantity: line.receivedQuantity,
       receivedDamagedQuantity: line.receivedDamagedQuantity,
+      damageReceipts,
+      canLinkDamage,
       receivedQuarantinedQuantity: line.receivedQuarantinedQuantity,
       actions,
       canReportPosition: canExecute && inTransit,
@@ -1328,7 +1346,7 @@ export class TransferLogisticsService
           now,
           notes,
         );
-        await tx.transferReceipt.create({
+        const receipt = await tx.transferReceipt.create({
           data: {
             transferId: id,
             requestKey,
@@ -1339,6 +1357,13 @@ export class TransferLogisticsService
             notes,
           },
         });
+        if (received.damaged.gt(0)) {
+          const stock = await tx.inventoryStock.findUniqueOrThrow({
+            where: { batchId_locationId: { batchId: line.batchId, locationId: transfer.destinationLocationId } },
+            include: damageStockInclude,
+          });
+          await createReceiptDamage(tx, this.notifications, stock, receipt);
+        }
         await tx.transferItem.update({
           where: { id: line.id },
           data: {

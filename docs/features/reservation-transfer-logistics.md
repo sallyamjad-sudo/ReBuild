@@ -21,6 +21,8 @@ Both sites must be within the same company. Pickups can be a project warehouse o
 
 An unused part of a reservation stays active with its original match confirmation. The in-transit portion counts toward covered demand until it is settled. A usable receipt counts as fulfilled demand. Damaged or quarantined material is physically received and leaves demand open for replacement. Expired or disabled stock received as usable goes to quarantine. Missing quantities stay outstanding in transit. An authorized loss or return reconciliation is a future damage and waste integration point. The receiving service and durable receipt records provide that boundary.
 
+Each confirmed damaged receipt creates a destination damage case in the receipt transaction. Authorized viewers can open linked cases from the shipment and link eligible historical receipts. Damage reporting can reduce a planned shipment's backing reservation. Preparation and dispatch revalidate quantities against that current reservation. [Damage & Waste Management](damage-waste-management.md)
+
 Version 1 completed shipments keep their original movement and stock records. For a version 1 shipment still awaiting receipt, the first new receipt records the outstanding legacy dispatch before adding destination stock. Versions 2 and later record dispatch at trip start. Both use the same transactional project and inventory safeguards.
 
 ## Source recommendation and routes

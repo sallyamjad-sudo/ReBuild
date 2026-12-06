@@ -1,5 +1,5 @@
 export type ApprovalResult = {
-  operationType?: 'TRANSFER'
+  operationType?: 'TRANSFER' | 'DAMAGE_DISPOSAL'
   outcome: 'APPROVAL_REQUEST'
   approvalRequestId: string
   status: 'PENDING' | 'IN_PROGRESS' | 'REJECTED' | 'CANCELLED' | 'APPROVED'

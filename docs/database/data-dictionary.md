@@ -933,6 +933,8 @@ Procurement approval belongs to the shared API contract with Jana's procurement 
 
 ## 27. DamageReport
 
+Feature #12 adds a case code, a durable request identity, optional confirmed receipt and inspection references, and condition-specific held quantity. Managed reports claim part of the authoritative InventoryStock condition balance. Historical reports keep null ownership when the physical condition was never recorded. DamageEvent and DamageReservationImpact preserve actor and quantity history. DamageEvidence and DamageEvidenceImage store authorization-scoped metadata and sanitized bytes. DamageAlertSettings stores per-company thresholds. [Damage & Waste Management](../features/damage-waste-management.md)
+
 Represents a report of damaged, defective, or potentially
 unusable construction materials.
 
@@ -969,6 +971,8 @@ Relationships:
 
 ## 28. DamageAssessment
 
+Assessments record permitted operations, clearance and restrictions including an approved alternative application. DamageDecisionRun stores comparison inputs and outputs linked to a specific assessment. Assessments are immutable after creation.
+
 Records the technical inspection and assessment
 of reported damaged materials.
 
@@ -1003,6 +1007,8 @@ Relationships:
   MaterialRecovery records.
 
 ## 29. MaterialRecovery
+
+Processing and Verified states precede completion. The operation stores separate proposed, approving, verifying and completing actors, verified quantity, completion notes in the case timeline, actual and estimated costs, currency and any restricted application.
 
 Records the approved recovery or alternative use
 of assessed material quantities.
@@ -1042,6 +1048,8 @@ Relationships:
 - One MaterialRecovery may be approved by one User.
 
 ## 30. WasteRecord
+
+New waste operations link their assessment and a unique DAMAGE_DISPOSAL approval request. The completing actor records the actual physical removal and evidence. Estimated costs and proceeds are stored separately from actual amounts.
 
 Records material recycling, disposal,
 or other approved waste handling activities.

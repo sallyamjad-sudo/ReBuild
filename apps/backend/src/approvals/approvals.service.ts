@@ -33,6 +33,8 @@ import {
   notifyApprovers,
 } from '../transfer-logistics/logistics-authorization.js';
 import { auditProject } from '../projects/project-audit.js';
+import { actOnWasteApproval, verifiedWaste, wasteApprovalInclude } from '../damage-waste/damage-approval.js';
+import { damagePermissions } from '../damage-waste/damage-rules.js';
 import {
   isPending,
   liveStatuses,
@@ -46,6 +48,7 @@ import {
   approvalPermissions as p,
   authorityCodes,
   operationTypes,
+  type OperationType,
 } from './approval-permissions.js';
 import {
   approvalOutcome,
@@ -58,9 +61,12 @@ const workspaceCodes = [
   ...approvalCodes,
   ...reconciliationPermissions,
   logisticsPermissions.execute,
+  damagePermissions.read,
+  damagePermissions.propose,
 ];
 const requestDetails = {
   ...requestInclude,
+  wasteRecord: { include: wasteApprovalInclude },
   requestedBy: { select: { firstName: true, lastName: true } },
   transferLogistics: {
     include: {
@@ -291,6 +297,13 @@ export class ApprovalsService {
           ),
           operationType: 'TRANSFER' as const,
         };
+      if (request.operationType === 'DAMAGE_DISPOSAL')
+        return {
+          ...approvalOutcome(await actOnWasteApproval(
+            tx, this.auth, this.notifications, request, request.wasteRecord, actor, action,
+          )),
+          operationType: 'DAMAGE_DISPOSAL' as const,
+        };
       const { scope, stock } = this.verifiedStock(request);
       const result = await transitionApproval(
         tx,
@@ -332,64 +345,53 @@ export class ApprovalsService {
     view: View,
     acting = false,
   ): Prisma.ApprovalRequestWhereInput {
-    const locations = (code: string): Prisma.InventoryLocationWhereInput => {
-      const scopes = stockLocationFilters(
-        grants.filter((grant) => grant.code === code),
-      );
-      return scopes.length ? { OR: scopes } : { id: { in: [] } };
-    };
+    const supported = ['STOCK_ADJUSTMENT', 'TRANSFER', 'DAMAGE_DISPOSAL'] as const;
+    const grantedCodes = new Set(grants.map(grant => grant.code));
+    const authorities = supported.flatMap(operation =>
+      authorityCodes(operation).filter(code => grantedCodes.has(code)).map(code => ({ operation, code })),
+    );
     const at = (
-      ...codes: readonly string[]
-    ): Prisma.ApprovalRequestWhereInput => ({
-      AND: [
-        {
-          OR: [
-            {
-              operationType: 'STOCK_ADJUSTMENT',
-              stockAdjustment: { location: { AND: codes.map(locations) } },
-            },
-            {
-              operationType: 'TRANSFER',
-              transferLogistics: {
-                transfer: {
-                  sourceLocation: { AND: codes.map(locations) },
-                  destinationLocation: { AND: codes.map(locations) },
-                },
-              },
-            },
-          ],
-        },
-      ],
-    });
+      operations: readonly OperationType[], ...codes: readonly string[]
+    ): Prisma.ApprovalRequestWhereInput => {
+      if (codes.some(code => !grantedCodes.has(code))) return { id: { in: [] } };
+      const location = { AND: codes.map(code => ({
+        OR: stockLocationFilters(grants.filter(grant => grant.code === code)),
+      })) };
+      return {
+        OR: operations.map(operationType => {
+          if (operationType === 'STOCK_ADJUSTMENT') return { operationType, stockAdjustment: { location } };
+          if (operationType === 'TRANSFER') return {
+            operationType, transferLogistics: { transfer: { sourceLocation: location, destinationLocation: location } },
+          };
+          return { operationType, wasteRecord: { inventoryStock: { location } } };
+        }),
+      };
+    };
     const mine: Prisma.ApprovalRequestWhereInput = {
       requestedById: actor,
       OR: [
+        at(['DAMAGE_DISPOSAL'], damagePermissions.read, damagePermissions.propose),
         {
           AND: [
-            at(...directAdjustmentPermissions),
+            at(['STOCK_ADJUSTMENT'], ...directAdjustmentPermissions),
             { stockAdjustment: { kind: 'DIRECT' } },
           ],
         },
         {
           AND: [
-            at(...reconciliationPermissions),
+            at(['STOCK_ADJUSTMENT'], ...reconciliationPermissions),
             { stockAdjustment: { kind: 'RECONCILIATION' } },
           ],
         },
-        {
-          AND: [
-            at(logisticsPermissions.execute),
-            { operationType: 'TRANSFER' },
-          ],
-        },
+        at(['TRANSFER'], logisticsPermissions.execute),
       ],
     };
-    const history = at(p.read);
-    const inbox: Prisma.ApprovalRequestWhereInput = {
+    const history = at(supported, p.read);
+    const inbox: Prisma.ApprovalRequestWhereInput = authorities.length && grantedCodes.has(p.decide) ? {
       requestedById: { not: actor },
       status: { in: [...liveStatuses] },
-      OR: allAuthorities.map((code) => ({
-        ...at(p.decide, code),
+      OR: authorities.map(({ operation, code }) => ({
+        ...at([operation], p.decide, code),
         approvalStepInstances: {
           some: {
             status: 'ACTIVE',
@@ -399,24 +401,24 @@ export class ApprovalsService {
           },
         },
       })),
-    };
+    } : { id: { in: [] } };
     const skip: Prisma.ApprovalRequestWhereInput = {
-      ...at(p.skip),
+      ...at(supported, p.skip),
       status: { in: [...liveStatuses] },
       approvalStepInstances: {
         some: { status: 'ACTIVE', approvalStep: { isRequired: false } },
       },
     };
     const cancel: Prisma.ApprovalRequestWhereInput = {
-      ...at(p.cancel),
+      ...at(supported, p.cancel),
       status: { in: [...liveStatuses] },
     };
     const actionScope: Prisma.ApprovalRequestWhereInput[] = acting
       ? [
-          at(p.skip),
-          at(p.cancel),
-          ...allAuthorities.map((code) => ({
-            ...at(p.decide, code),
+          at(supported, p.skip),
+          at(supported, p.cancel),
+          ...authorities.map(({ operation, code }) => ({
+            ...at([operation], p.decide, code),
             approvalStepInstances: { some: { permissionCode: code } },
           })),
         ]
@@ -474,8 +476,11 @@ export class ApprovalsService {
       request.operationType === 'TRANSFER'
         ? this.verifiedTransfer(request)
         : null;
-    const stockOperation = logistics ? null : this.verifiedStock(request);
-    const scopes = logistics?.scopes ?? [stockOperation!.scope];
+    const waste = request.operationType === 'DAMAGE_DISPOSAL'
+      ? verifiedWaste(request, request.wasteRecord)
+      : null;
+    const stockOperation = logistics || waste ? null : this.verifiedStock(request);
+    const scopes = logistics?.scopes ?? [waste?.scope ?? stockOperation!.scope];
     const allowed = (code: string) =>
       scopes.every((scope) => this.has(grants, code, scope));
     const stages = request.approvalStepInstances.map((step) => {
@@ -544,7 +549,19 @@ export class ApprovalsService {
               '?shipment=' +
               logistics.transfer.id,
           }
-        : this.presentStock(stockOperation!),
+        : waste ? {
+            id: waste.waste.id,
+            kind: 'DAMAGE_DISPOSAL' as const,
+            wasteType: waste.waste.wasteType,
+            material: waste.waste.inventoryStock.batch.material,
+            batchCode: waste.waste.inventoryStock.batch.batchCode,
+            locationName: waste.waste.inventoryStock.location.site?.name ??
+              waste.waste.inventoryStock.location.warehouse?.name,
+            quantity: waste.waste.quantity,
+            reason: waste.waste.reason,
+            reportHref: '/damage-waste/' + waste.report.id,
+            status: waste.waste.status,
+          } : this.presentStock(stockOperation!),
       capabilities: {
         canCancel: pending && allowed(p.cancel),
         canSkip:
