@@ -1,6 +1,8 @@
 import type { Prisma } from '../generated/prisma/client.js';
 
 const auditFields = {
+  Reservation: ['requestItemId', 'inventoryStockId', 'projectAllocationId', 'quantity', 'status', 'releasedAt'],
+  ProjectAllocation: ['inventoryStockId', 'projectId', 'quantity'],
   MatchConfirmation: ['matchResultId', 'requestItemId', 'confirmedById', 'reservedQuantity', 'reservationCount'],
   ApprovalWorkflow: [
     'id',

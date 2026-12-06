@@ -15,6 +15,7 @@ const InventoryWorkspace = lazy(() => import('../Inventory/InventoryWorkspace'))
 const ApprovalsWorkspace = lazy(() => import('../Approvals/ApprovalsWorkspace'))
 const MatchingWorkspace = lazy(() => import('../MaterialMatching/MatchingWorkspace'))
 const LogisticsWorkspace = lazy(() => import('../TransferLogistics/LogisticsWorkspace'))
+const DamageWorkspace = lazy(() => import('../DamageWaste/DamageWorkspace'))
 const DriverWorkspace = lazy(() => import('../TransferLogistics/DriverWorkspace'))
 const MaterialDemand = lazy(() => import('../MaterialDemand/MaterialDemand'))
 
@@ -109,6 +110,7 @@ function AuthenticatedWorkspace({ access, freshLogin, signOut }: { access: Acces
         </section>
         : workspace === 'driver' ? <DriverWorkspace access={access} />
         : workspace === 'transfer-logistics' ? <LogisticsWorkspace access={access} requestItemId={id} />
+        : workspace === 'damage-waste' ? <DamageWorkspace key={id ?? 'list'} access={access} reportId={id} />
         : workspace === 'material-matching' ? <MatchingWorkspace access={access} />
         : workspace === 'approvals' ? <ApprovalsWorkspace access={access} />
         : workspace === 'inventory' ? <InventoryWorkspace access={access} />

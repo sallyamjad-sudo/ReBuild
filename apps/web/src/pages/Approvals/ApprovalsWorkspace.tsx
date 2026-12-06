@@ -85,6 +85,17 @@ type Request = Pick<
     quantity: string
     shipmentHref: string
   } | {
+    kind: 'DAMAGE_DISPOSAL'
+    material: { name: string; baseUnit: string }
+    locationName: string
+    companyName?: string
+    batchCode: string
+    wasteType: 'RECYCLING' | 'DISPOSAL'
+    status: string
+    quantity: string
+    reason: string
+    reportHref: string
+  } | {
     kind: 'DIRECT' | 'RECONCILIATION'
     material: { name: string; baseUnit: string }
     companyName: string
@@ -114,12 +125,17 @@ function dateTime(value: string) {
 }
 
 function title(request: Request) {
+  if (request.operation.kind === 'DAMAGE_DISPOSAL')
+    return request.operation.wasteType === 'RECYCLING' ? 'Damage recycling' : 'Damage disposal'
   return request.operation.kind === 'TRANSFER' ? 'Transfer dispatch' : request.operation.kind === 'DIRECT'
     ? 'Stock adjustment'
     : 'Inspection reconciliation'
 }
 
 function requestStatus(request: Request) {
+  if (request.operation.kind === 'DAMAGE_DISPOSAL' && request.status === 'APPROVED' && request.executionStatus === 'EXECUTED')
+    return request.operation.status === 'COMPLETED' ? 'Removal confirmed' :
+      request.operation.status === 'CANCELLED' ? 'Operation cancelled' : 'Approved for physical removal'
   return request.operation.kind === 'TRANSFER' && request.status === 'APPROVED' && request.executionStatus === 'EXECUTED'
     ? 'Approved for preparation' : approvalStatus(request)
 }
@@ -336,7 +352,8 @@ function Requests({
                       {title(request)} · {request.operation.material.name}
                     </a>
                     <p>
-                      {request.operation.kind === 'TRANSFER' ? request.operation.destinationName : request.operation.companyName} ·{' '}
+                      {request.operation.kind === 'TRANSFER' ? request.operation.destinationName :
+                        request.operation.kind === 'DAMAGE_DISPOSAL' ? request.operation.locationName : request.operation.companyName} ·{' '}
                       {request.operation.locationName} ·{' '}
                       {dateTime(request.requestedAt)}
                     </p>
@@ -405,7 +422,7 @@ function RequestDetail({
         </div>
         <p>
           {operation.kind === 'TRANSFER' ? `${operation.locationName} → ${operation.destinationName}`
-            : `${operation.companyName} · ${operation.locationName}`}
+            : operation.kind === 'DAMAGE_DISPOSAL' ? operation.locationName : `${operation.companyName} · ${operation.locationName}`}
         </p>
         <p>
           {operation.material.name} · Batch {operation.batchCode}
@@ -421,6 +438,7 @@ function RequestDetail({
         {operation.kind === 'TRANSFER'
           ? <p><strong>Quantity</strong> {operation.quantity} {operation.material.baseUnit}</p>
           : <p><strong>Reason</strong> {operation.reason}</p>}
+        {operation.kind === 'DAMAGE_DISPOSAL' && <p><strong>Quantity</strong> {operation.quantity} {operation.material.baseUnit}</p>}
         {request.failureReason && (
           <p className="pm-feedback pm-error">{request.failureReason}</p>
         )}
@@ -430,13 +448,14 @@ function RequestDetail({
         {request.completedAt && (
           <p>Approval resolved {dateTime(request.completedAt)}</p>
         )}
-        {request.executedAt && operation.kind !== 'TRANSFER' && (
+        {request.executedAt && operation.kind !== 'TRANSFER' && operation.kind !== 'DAMAGE_DISPOSAL' && (
           <p>
             Stock updated {dateTime(request.executedAt)} ·{' '}
             {operation.movementIds.length} recorded movements
           </p>
         )}
-        {operation.kind === 'TRANSFER' ? <a href={operation.shipmentHref}>View shipment</a> : <>
+        {operation.kind === 'TRANSFER' ? <a href={operation.shipmentHref}>View shipment</a>
+          : operation.kind === 'DAMAGE_DISPOSAL' ? <a href={operation.reportHref}>View damage report</a> : <>
         <table className="approval-balances">
           <caption>Stock balances in {operation.material.baseUnit}</caption>
           <thead>

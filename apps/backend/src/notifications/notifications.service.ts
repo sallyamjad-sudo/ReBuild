@@ -22,8 +22,20 @@ const messages: Record<string, string> = {
   TRANSFER_RECEIVED: 'Shipment receipt is complete.',
   TRANSFER_CANCELLED: 'A shipment was cancelled.',
   TRANSFER_UNASSIGNED: 'Your shipment assignment changed.',
+  DAMAGE_REPORT: 'A damage report was recorded.',
+  DAMAGE_ASSESSMENT_REQUIRED: 'Affected material needs technical assessment.',
+  DAMAGE_RESERVATION: 'Damage reduced a reservation. Review the affected material request.',
+  DAMAGE_ASSESSED: 'Technical assessment is complete.',
+  DAMAGE_RECOVERY_PROPOSED: 'A recovery proposal needs a decision.',
+  DAMAGE_WASTE_APPROVAL: 'A waste operation needs your approval.',
+  DAMAGE_APPROVAL_RESULT: 'A damage operation received an approval decision.',
+  DAMAGE_VERIFICATION_REQUIRED: 'Recovery needs technical verification.',
+  DAMAGE_RECOVERY_COMPLETED: 'A verified recovery was completed.',
+  DAMAGE_WASTE_COMPLETED: 'Recycling or disposal was confirmed.',
+  DAMAGE_RESOLVED: 'All affected material in a damage report has a documented outcome.',
+  DAMAGE_REPEAT_ALERT: 'Repeated damage reached the configured review threshold.',
 };
-type Resource = 'APPROVAL' | 'TRANSFER' | 'DRIVER';
+type Resource = 'APPROVAL' | 'TRANSFER' | 'DRIVER' | 'DAMAGE' | 'MATERIAL_REQUEST';
 
 @Injectable()
 export class NotificationsService {
@@ -151,7 +163,11 @@ export class NotificationsService {
               ? '/approvals/requests/' + resourceId
               : resourceType === 'DRIVER'
                 ? '/driver?shipment=' + resourceId
-                : resourceType === 'TRANSFER' && requestItemId
+                : resourceType === 'DAMAGE'
+                  ? '/damage-waste/' + resourceId
+                  : resourceType === 'MATERIAL_REQUEST' && requestItemId
+                    ? '/material-matching?request=' + resourceId + '&item=' + requestItemId
+                    : resourceType === 'TRANSFER' && requestItemId
                   ? '/transfer-logistics/' +
                     requestItemId +
                     '?shipment=' +

@@ -102,6 +102,8 @@ dbSuite('Transfer logistics and notifications on PostgreSQL', () => {
         'material_matching.run',
         'material_matching.confirm',
         'transfer.demo',
+        'damage.read',
+        'damage.report',
       ],
       reader: ['reservation.read', 'reservation.create'],
       driver: ['transfer.drive'],
@@ -216,6 +218,9 @@ dbSuite('Transfer logistics and notifications on PostgreSQL', () => {
     if (fixture) {
       const where = { companyId: fixture.companyA.id };
       await db.notification.deleteMany({ where });
+      await db.damageReservationImpact.deleteMany({ where: { report: where } });
+      await db.damageEvent.deleteMany({ where: { report: where } });
+      await db.damageReport.deleteMany({ where });
       await db.webPushSubscription.deleteMany({
         where: {
           userId: { in: [fixture.counter.user.id, fixture.reader.user.id] },
@@ -467,14 +472,12 @@ dbSuite('Transfer logistics and notifications on PostgreSQL', () => {
       { ...fix(), observedAt: new Date(Date.now() - 60_000).toISOString() },
       'driver',
     ).expect(400);
-    const routed = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        Response.json({
-          code: 'Ok',
-          routes: [{ distance: 8400, duration: 625 }],
-        }),
-      );
+    const routed = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        code: 'Ok',
+        routes: [{ distance: 8400, duration: 625 }],
+      }),
+    );
     const previousRouter = process.env.TRANSFER_LIVE_OSRM_URL;
     process.env.TRANSFER_LIVE_OSRM_URL =
       'https://private-router.example.invalid';
@@ -563,6 +566,22 @@ dbSuite('Transfer logistics and notifications on PostgreSQL', () => {
     expect(await db.transferReceipt.count({ where: { transferId: id } })).toBe(
       2,
     );
+    const linked = await db.damageReport.findMany({
+      where: { receipt: { transferId: id } },
+    });
+    expect(linked).toHaveLength(1);
+    expect(linked[0]).toMatchObject({
+      inventoryStockId: destination.id,
+      sourceCondition: 'DAMAGED',
+      reason: 'TRANSPORT_DAMAGE',
+    });
+    expect(linked[0].reportedQuantity.toString()).toBe('1');
+    expect(linked[0].heldQuantity?.toString()).toBe('1');
+    await post('/damage-waste/receipts/' + linked[0].receiptId + '/report', {})
+      .expect(201)
+      .expect((result) => {
+        expect(result.body.id).toBe(linked[0].id);
+      });
     expect(
       await db.transferLogisticsEvent.count({
         where: { transferId: id, type: 'GPS_ARRIVED' },
@@ -825,5 +844,58 @@ dbSuite('Transfer logistics and notifications on PostgreSQL', () => {
       });
       await db.attributeDefinition.delete({ where: { id: attribute.id } });
     }
+  });
+
+  it('blocks a prepared transfer whose reservation is reduced by damage', async () => {
+    await db.approvalWorkflow.updateMany({
+      where: { companyId: fixture.companyA.id, operationType: 'TRANSFER' },
+      data: { isActive: true },
+    });
+    const item = await demand('80');
+    const source = (
+      await db.inventoryStock.findUniqueOrThrow({ where: { id: stockId } })
+    ).locationId;
+    const batch = await db.materialBatch.create({
+      data: {
+        materialId,
+        ownerCompanyId: fixture.companyA.id,
+        batchCode: 'TRANSFER-DAMAGE-HOLD',
+      },
+    });
+    const stock = await db.inventoryStock.create({
+      data: { batchId: batch.id, locationId: source, usableQuantity: '100' },
+    });
+    const reservation = await hold(item.id, stock.id, '80');
+    const created = await post(itemPath(item.id) + '/transfers', {
+      reservationId: reservation.id,
+      quantity: '80',
+    }).expect(201);
+    const id = created.body.id as string;
+    const { approvalId, stepId } = await approval(id);
+    await post(
+      approvalPath(approvalId) + '/decisions',
+      { decision: 'APPROVED', stepId },
+      'approver',
+    ).expect(201);
+    await act(id, 'READY').expect(201);
+    await post('/damage-waste/reports', {
+      stockId: stock.id,
+      quantity: '30',
+      source: 'USABLE',
+      reason: 'ACCIDENT',
+      description: 'QA damage to prepared shipment stock',
+      requestKey: randomUUID(),
+    }).expect(201);
+    await act(id, 'DISPATCH').expect(409);
+    expect(await db.stockMovement.count({ where: { referenceId: id } })).toBe(
+      0,
+    );
+    expect(
+      (
+        await db.reservation.findUniqueOrThrow({
+          where: { id: reservation.id },
+        })
+      ).quantity.toString(),
+    ).toBe('70');
   });
 });

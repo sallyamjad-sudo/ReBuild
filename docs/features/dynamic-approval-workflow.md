@@ -70,9 +70,9 @@ Each workflow step contains `name`, `requiredPermissionId`, `minimumApprovals`, 
 
 ## Future operation integrations
 
-The workspace accepts definitions for transfer, procurement, damage disposal, and project reallocation. End-to-end enforcement and workspace request queries currently cover engine-managed stock adjustments. Legacy request rows retain their existing links and project closure behavior. Their visibility and safe mutation require per-operation adapters.
+Engine-managed request queries cover stock adjustments, transfers, and damage disposal. Damage Disposal authorization updates the waste operation state. A separate authorized transaction records confirmed physical removal. The workspace accepts definitions for procurement and project reallocation, whose business operations require their own adapters. [Damage & Waste Management](damage-waste-management.md)
 
-For Features #8, #9 and #12, the domain owner wires the applicable operation into its normal service entry points. The trusted contract is `ApprovalOperation`, `submitApproval`, `ApprovalExecutor`, and `transitionApproval` in `approval-engine.ts`.
+Domain adapters use `ApprovalOperation`, `submitApproval`, `ApprovalExecutor`, and `transitionApproval` in `approval-engine.ts`.
 
 1. Open a shared Serializable transaction. Authenticate and authorize the requester's original action, read the domain row and all affected relationships in that transaction, and provide a stable operation ID and requester ID. Use `AuthorizationScopeService` and the existing location scope helpers for supported relationships. Include source and destination projects/sites or warehouses for multi-location operations. Every scope must belong to the same company. Persist a durable operation with a unique approval link and idempotency identity.
 2. Call `submitApproval` with the complete verified scopes. A null result permits the domain's immediate behavior. An approval result commits alongside the domain's pending record and required audits. Extend closure detection and scoped request queries before exposing the new operation.

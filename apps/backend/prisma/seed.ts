@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { approvalCodes } from '../src/approvals/approval-permissions.js';
+import { damagePermissions } from '../src/damage-waste/damage-rules.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -18,6 +19,10 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  ...Object.values(damagePermissions).map(code => ({
+    code, resource: 'damage', action: code.slice('damage.'.length),
+    description: `Damage & Waste permission: ${code}`,
+  })),
   { code: 'transfer.drive', resource: 'transfer', action: 'drive', description: 'Operate assigned shipments' },
   { code: 'transfer.receive', resource: 'transfer', action: 'receive', description: 'Verify and receive deliveries at authorized sites' },
   { code: 'transfer.demo', resource: 'transfer', action: 'demo', description: 'Run approved logistics simulations' },

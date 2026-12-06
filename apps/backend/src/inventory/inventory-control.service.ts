@@ -1,3 +1,4 @@
+import { assertDamageFloor } from '../damage-waste/damage-stock.js';
 import {
   ConflictException,
   ForbiddenException,
@@ -420,7 +421,7 @@ export class InventoryControlService {
         this.assertReviewable(inspection);
         await assertProjectOperations(tx, [scope.projectId], 'settle');
         if (decision === 'APPLY') {
-          const prepared = this.prepareReconciliation(
+          const prepared = await this.prepareReconciliation(
             tx,
             inspection,
             actor,
@@ -492,7 +493,7 @@ export class InventoryControlService {
     assertExpectedStock(operation, stock, scope);
     this.assertReviewable(inspection);
     this.assertReconciliationBatch(stock);
-    const prepared = this.prepareReconciliation(
+    const prepared = await this.prepareReconciliation(
       tx,
       inspection,
       operation.requestedById,
@@ -537,7 +538,7 @@ export class InventoryControlService {
       );
   }
 
-  private prepareReconciliation(
+  private async prepareReconciliation(
     tx: Prisma.TransactionClient,
     inspection: Review,
     actor: string,
@@ -561,6 +562,8 @@ export class InventoryControlService {
         'Expired stock cannot be added to the usable balance',
       );
     assertAdjustmentAllowed(stock, target);
+    if (target.quarantinedQuantity.lt(stock.quarantinedQuantity) || target.damagedQuantity.lt(stock.damagedQuantity))
+      await assertDamageFloor(tx, stock.id, target);
     const changes = conditions
       .map((condition) => {
         const field = `${condition}Quantity` as const;

@@ -23,6 +23,7 @@ import { InventoryModule } from './inventory/inventory.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
 import { TransferLogisticsModule } from './transfer-logistics/transfer-logistics.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
+import { DamageWasteModule } from './damage-waste/damage-waste.module.js';
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { NotificationsModule } from './notifications/notifications.module.js';
     ApprovalsModule,
     TransferLogisticsModule,
     NotificationsModule,
+    DamageWasteModule,
   ],
   controllers: [AppController],
   providers: [AppService],

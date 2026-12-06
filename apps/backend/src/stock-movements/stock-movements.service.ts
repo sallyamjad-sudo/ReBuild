@@ -1,3 +1,4 @@
+import { assertDamageFloor } from '../damage-waste/damage-stock.js';
 import {
   BadRequestException,
   ConflictException,
@@ -425,8 +426,10 @@ export class StockMovementsService {
     );
     assertBalanceFits(nextQuantity);
     const target = { ...stock, [field]: nextQuantity };
-    if (type === 'ADJUSTMENT') assertAdjustmentAllowed(stock, target);
-    else if (availability(stock).issues.length)
+    if (type === 'ADJUSTMENT') {
+      assertAdjustmentAllowed(stock, target);
+      if (subtract && condition !== 'usable') await assertDamageFloor(tx, stock.id, target);
+    } else if (availability(stock).issues.length)
       throw new ConflictException(
         'Review inconsistent stock before recording a movement',
       );

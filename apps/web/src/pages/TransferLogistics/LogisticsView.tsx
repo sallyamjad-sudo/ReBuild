@@ -204,6 +204,14 @@ export function LogisticsView({ workspace, source, shipment, selectedShipmentId,
           {shipment.canReportPosition && <PositionForm key={shipment.id} disabled={busy} onPosition={onPosition} />}
           {shipment.canReceive && <ReceiptForm key={`${shipment.id}:${shipment.inTransitQuantity}`}
             unit={unit} remaining={shipment.inTransitQuantity ?? '0'} busy={busy} onReceipt={onReceipt} />}
+          {!!shipment.damageReceipts?.length && <details>
+            <summary>Damage reports and receipts</summary>
+            <ul>{shipment.damageReceipts.map(receipt => <li key={receipt.id}>
+              {amountLabel(receipt.damagedQuantity, unit)} · {new Date(receipt.receivedAt).toLocaleString()}{' '}
+              {receipt.damageReport ? <a href={'/damage-waste/' + receipt.damageReport.id}>{receipt.damageReport.reportCode ?? 'View damage report'}</a>
+                : shipment.canLinkDamage ? <a href={'/damage-waste?receipt=' + receipt.id}>Review historical receipt for linking</a> : null}
+            </li>)}</ul>
+          </details>}
         </> : linkedSource && source ? <>
           <dl className="logistics-detail-metrics"><Metric label="Reserved at pickup">{amountLabel(source.quantity, unit)}</Metric></dl>
           {workspace.recommendations?.find(choice => choice.id === source.id) && <p className="logistics-note">

@@ -222,7 +222,7 @@ export class ProjectClosureService {
       db.materialRecovery.count({
         where: {
           inventoryStock: stock,
-          status: { in: ['PROPOSED', 'APPROVED'] },
+          status: { in: ['PROPOSED', 'APPROVED', 'PROCESSING', 'VERIFIED'] },
         },
       }),
       db.wasteRecord.count({
