@@ -37,6 +37,7 @@ export type Shipment = Trip & {
   receivedDamagedQuantity?: string; receivedQuarantinedQuantity?: string
   damageReceipts?: { id: string; receivedAt: string; damagedQuantity: string; damageReport: { id: string; reportCode: string } | null }[]
   canLinkDamage?: boolean
+  scanHref?: string | null
 }
 
 export const actionLabels = {

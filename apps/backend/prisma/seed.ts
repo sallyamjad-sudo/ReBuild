@@ -5,6 +5,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { approvalCodes } from '../src/approvals/approval-permissions.js';
 import { damagePermissions } from '../src/damage-waste/damage-rules.js';
+import { tracePermissions } from '../src/traceability/traceability-policy.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -19,6 +20,10 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  ...Object.values(tracePermissions).map(code => ({
+    code, resource: 'traceability', action: code.slice('traceability.'.length),
+    description: `Traceability permission: ${code}`,
+  })),
   ...Object.values(damagePermissions).map(code => ({
     code, resource: 'damage', action: code.slice('damage.'.length),
     description: `Damage & Waste permission: ${code}`,

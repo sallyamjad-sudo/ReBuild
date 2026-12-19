@@ -12,12 +12,17 @@ const commands = {
     'const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false } })',
     'try { await server.ssrLoadModule("/prisma/damage-demo.ts") } finally { await server.close() }',
   ].join('\n')],
+  'traceability-demo': ['--input-type=module', '-e', [
+    'import { createServer } from "vite"',
+    'const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false } })',
+    'try { await server.ssrLoadModule("/prisma/traceability-demo.ts") } finally { await server.close() }',
+  ].join('\n')],
   serve: ['dist/main.js'],
   test: ['node_modules/vitest/vitest.mjs', 'run', ...args],
   http: ['node_modules/vitest/vitest.mjs', 'run', '--config', 'vitest.config.e2e.ts', ...args],
 };
-if (!database || !Object.hasOwn(commands, action) || (['demo', 'damage-demo'].includes(action) && environment !== 'acceptance')) {
-  throw new Error('Choose acceptance or test, followed by migrate, demo, damage-demo, serve, test, or http');
+if (!database || !Object.hasOwn(commands, action) || (['demo', 'damage-demo', 'traceability-demo'].includes(action) && environment !== 'acceptance')) {
+  throw new Error('Choose acceptance or test, followed by migrate, demo, damage-demo, traceability-demo, serve, test, or http');
 }
 const url = new URL(process.env.MATCHING_LOCAL_DATABASE_URL ?? process.env.DATABASE_URL ?? '');
 if (!['localhost', '127.0.0.1'].includes(url.hostname) || url.port !== '15433') {

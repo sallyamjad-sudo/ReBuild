@@ -24,6 +24,7 @@ import { ApprovalsModule } from './approvals/approvals.module.js';
 import { TransferLogisticsModule } from './transfer-logistics/transfer-logistics.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { DamageWasteModule } from './damage-waste/damage-waste.module.js';
+import { TraceabilityModule } from './traceability/traceability.module.js';
 
 @Module({
   imports: [
@@ -51,6 +52,7 @@ import { DamageWasteModule } from './damage-waste/damage-waste.module.js';
     TransferLogisticsModule,
     NotificationsModule,
     DamageWasteModule,
+    TraceabilityModule,
   ],
   controllers: [AppController],
   providers: [AppService],

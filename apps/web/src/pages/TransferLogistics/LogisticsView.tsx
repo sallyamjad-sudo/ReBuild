@@ -204,6 +204,7 @@ export function LogisticsView({ workspace, source, shipment, selectedShipmentId,
           {shipment.canReportPosition && <PositionForm key={shipment.id} disabled={busy} onPosition={onPosition} />}
           {shipment.canReceive && <ReceiptForm key={`${shipment.id}:${shipment.inTransitQuantity}`}
             unit={unit} remaining={shipment.inTransitQuantity ?? '0'} busy={busy} onReceipt={onReceipt} />}
+          {shipment.scanHref && <a href={shipment.scanHref}>Validate a material label</a>}
           {!!shipment.damageReceipts?.length && <details>
             <summary>Damage reports and receipts</summary>
             <ul>{shipment.damageReceipts.map(receipt => <li key={receipt.id}>
