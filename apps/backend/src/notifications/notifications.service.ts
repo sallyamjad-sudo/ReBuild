@@ -34,8 +34,11 @@ const messages: Record<string, string> = {
   DAMAGE_WASTE_COMPLETED: 'Recycling or disposal was confirmed.',
   DAMAGE_RESOLVED: 'All affected material in a damage report has a documented outcome.',
   DAMAGE_REPEAT_ALERT: 'Repeated damage reached the configured review threshold.',
+  TRACEABILITY_REVOKED: 'A traceability identifier was revoked.',
+  TRACEABILITY_REPLACED: 'A traceability identifier was replaced. Update its label.',
+  TRACEABILITY_REVIEW: 'A traceability scan needs operational review.',
 };
-type Resource = 'APPROVAL' | 'TRANSFER' | 'DRIVER' | 'DAMAGE' | 'MATERIAL_REQUEST';
+type Resource = 'APPROVAL' | 'TRANSFER' | 'DRIVER' | 'DAMAGE' | 'MATERIAL_REQUEST' | 'TRACEABILITY' | 'TRACE_ALERT';
 
 @Injectable()
 export class NotificationsService {
@@ -157,7 +160,11 @@ export class NotificationsService {
           resourceType,
         } = row;
         const href =
-          eventType === 'TRANSFER_UNASSIGNED'
+          resourceType === 'TRACEABILITY'
+            ? '/traceability?identifier=' + resourceId
+            : resourceType === 'TRACE_ALERT'
+              ? '/traceability?tab=alerts'
+              : eventType === 'TRANSFER_UNASSIGNED'
             ? null
             : resourceType === 'APPROVAL'
               ? '/approvals/requests/' + resourceId

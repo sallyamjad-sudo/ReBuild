@@ -668,6 +668,7 @@ export class DamageReadService {
 
   async stock(actor: string, raw: unknown) {
     const query = fields(raw, [
+      'stockId',
       'projectId',
       'locationId',
       'search',
@@ -693,6 +694,7 @@ export class DamageReadService {
       ? { contains: search, mode: 'insensitive' as const }
       : undefined;
     const where: Prisma.InventoryStockWhereInput = {
+      id: query.stockId === undefined ? undefined : uuid(query.stockId, 'stockId'),
       AND: [
         { location: { OR: stockLocationFilters(readers) } },
         { location: { OR: stockLocationFilters(reporters) } },

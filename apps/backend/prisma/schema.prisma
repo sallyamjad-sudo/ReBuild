@@ -22,6 +22,7 @@ enum CompanyStatus {
 
 // 1. Company
 model Company {
+  traceabilityAttempts TraceabilityAttempt[]
   damageAlertSettings DamageAlertSettings?
   stockAdjustmentRequests StockAdjustmentRequest[]
   ownedMaterialBatches MaterialBatch[]
@@ -1207,11 +1208,19 @@ enum TraceabilityCodeStatus {
 
 // 31. TraceabilityCode
 model TraceabilityCode {
+  issuedById String? @db.Uuid
+  revokedById String? @db.Uuid
+  revokeReason String? @db.VarChar(1000)
+  replacesId String? @unique @db.Uuid
+  issuedBy User? @relation("TraceabilityIssuer", fields: [issuedById], references: [id], onDelete: Restrict)
+  revokedBy User? @relation("TraceabilityRevoker", fields: [revokedById], references: [id], onDelete: Restrict)
+  replaces TraceabilityCode? @relation("TraceabilityReplacement", fields: [replacesId], references: [id], onDelete: Restrict)
+  replacement TraceabilityCode? @relation("TraceabilityReplacement")
   id               String                   @id @default(uuid()) @db.Uuid
   companyId        String                   @db.Uuid
   materialBatchId  String?                  @db.Uuid
   inventoryStockId String?                  @db.Uuid
-  codeValue        String                   @db.VarChar(255)
+  codeValue        String                   @unique @db.VarChar(255)
   codeType         TraceabilityCodeCodeType
   status           TraceabilityCodeStatus
   generatedAt      DateTime
@@ -1225,6 +1234,7 @@ model TraceabilityCode {
   @@index([companyId])
   @@index([materialBatchId])
   @@index([inventoryStockId])
+  @@index([companyId, generatedAt, id])
 }
 
 enum ScanEventScanType {
@@ -1244,6 +1254,11 @@ enum ScanEventResult {
 
 // 32. ScanEvent
 model ScanEvent {
+  source String? @db.VarChar(16)
+  reasonCode String? @db.VarChar(50)
+  operationId String? @db.Uuid
+  requestKey String? @db.Uuid
+  fingerprint String? @db.VarChar(64)
   id                 String            @id @default(uuid()) @db.Uuid
   traceabilityCodeId String            @db.Uuid
   scannedById        String            @db.Uuid
@@ -1260,6 +1275,26 @@ model ScanEvent {
   @@index([traceabilityCodeId])
   @@index([scannedById])
   @@index([locationId])
+  @@unique([scannedById, requestKey])
+  @@index([scannedById, scannedAt])
+  @@index([traceabilityCodeId, scannedAt, id])
+}
+
+model TraceabilityAttempt {
+  id String @id @default(uuid()) @db.Uuid
+  scannedById String @db.Uuid
+  companyId String? @db.Uuid
+  requestKey String @db.Uuid
+  fingerprint String @db.VarChar(64)
+  source String @db.VarChar(16)
+  reasonCode String @db.VarChar(50)
+  scanType ScanEventScanType
+  scannedAt DateTime
+  scannedBy User @relation(fields: [scannedById], references: [id], onDelete: Restrict)
+  company Company? @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  @@unique([scannedById, requestKey])
+  @@index([scannedById, scannedAt])
+  @@index([companyId, scannedAt, id])
 }
 
 enum InventoryInspectionInspectionType {
@@ -1320,6 +1355,9 @@ enum UserStatus {
 
 // 34. User
 model User {
+  traceabilityIssued TraceabilityCode[] @relation("TraceabilityIssuer")
+  traceabilityRevoked TraceabilityCode[] @relation("TraceabilityRevoker")
+  traceabilityAttempts TraceabilityAttempt[]
   damageEvents DamageEvent[]
   damageEvidence DamageEvidence[]
   damageDecisions DamageDecisionRun[]

@@ -1,5 +1,6 @@
 import { createReceiptDamage, damageStockInclude } from '../damage-waste/damage-stock.js';
 import { damagePermissions } from '../damage-waste/damage-rules.js';
+import { tracePermissions } from '../traceability/traceability-policy.js';
 import {
   BadRequestException,
   ConflictException,
@@ -156,6 +157,8 @@ export class TransferLogisticsService
         permissions.demo,
         damagePermissions.read,
         damagePermissions.report,
+        tracePermissions.read,
+        tracePermissions.scan,
       ],
       tx,
       companyId,
@@ -601,6 +604,8 @@ export class TransferLogisticsService
       canExecute: this.has(grants, execute, source, destination),
       canReceive,
       driverView,
+      canScanSource: [tracePermissions.read, tracePermissions.scan].every(code => this.has(grants, code, source)),
+      canScanDestination: [tracePermissions.read, tracePermissions.scan].every(code => this.has(grants, code, destination)),
       canReadDamage: !driverView && this.has(grants, damagePermissions.read, destination),
       canLinkDamage: !driverView && this.has(grants, damagePermissions.report, destination),
       canDemo:
@@ -712,6 +717,9 @@ export class TransferLogisticsService
       actions,
       canReportPosition: canExecute && inTransit,
       canReceive: canReceive && mayReceive,
+      scanHref: !driverView && (mayReceive ? canReceive && data.canScanDestination :
+        canExecute && transfer.status === 'READY_TO_DISPATCH' && data.canScanSource)
+        ? '/traceability?shipment=' + transfer.id + '&operation=' + (mayReceive ? 'RECEIPT' : 'DISPATCH') : null,
       canAssignDriver:
         canExecute &&
         ['DRAFT', 'APPROVED', 'READY_TO_DISPATCH'].includes(transfer.status),
@@ -875,6 +883,56 @@ export class TransferLogisticsService
     });
   }
 
+  private async receiptCapacity(
+    tx: Prisma.TransactionClient, data: Awaited<ReturnType<TransferLogisticsService['load']>>,
+  ) {
+    const { transfer, line, source, destination } = data;
+    if (!['ARRIVED', 'PARTIALLY_RECEIVED'].includes(transfer.status))
+      throw new ConflictException('The shipment is not awaiting receipt');
+    if (!locationAcceptsActivity(transfer.destinationLocation))
+      throw new ConflictException('Destination cannot receive inventory');
+    await assertProjectOperations(tx, [source.projectId, destination.projectId], 'settle');
+    return line.dispatchedQuantity.minus(line.receivedQuantity)
+      .minus(line.receivedDamagedQuantity).minus(line.receivedQuarantinedQuantity);
+  }
+
+  async traceabilityContext(
+    tx: Prisma.TransactionClient, actor: string, id: string, scanType: 'DISPATCH' | 'RECEIPT' | 'TRANSFER',
+  ) {
+    let data: Awaited<ReturnType<TransferLogisticsService['load']>>;
+    try { data = await this.load(tx, actor, id); }
+    catch (error) {
+      if (!(error instanceof NotFoundException) || scanType === 'RECEIPT') throw error;
+      data = await this.load(tx, actor, id, true);
+    }
+    const { line, transfer, logistics, source, destination } = data;
+    const receiving = scanType === 'RECEIPT' || (scanType === 'TRANSFER' && ['ARRIVED', 'PARTIALLY_RECEIVED'].includes(transfer.status));
+    if (receiving ? !data.canReceive : !data.canExecute && !data.driverView)
+      throw new NotFoundException('Shipment not found');
+    if (!receiving && !data.driverView && logistics.driverId && logistics.driverId !== actor)
+      throw new ConflictException('Use the assigned driver workflow to start this trip');
+    if (!receiving && data.driverView) {
+      if (!logistics.preparedById) throw new ConflictException('A manager must prepare this shipment first');
+      for (const scope of [source, destination])
+        await this.auth.assertPermission(logistics.preparedById, execute, scope, tx);
+    }
+    return {
+      batchId: line.batchId, materialId: line.reservation.requestItem.materialId,
+      sourceStockId: line.reservation.inventoryStockId,
+      sourceLocationId: transfer.sourceLocationId, destinationLocationId: transfer.destinationLocationId,
+      scope: receiving ? destination : source, receiving,
+      href: data.driverView ? '/driver?shipment=' + id : '/transfer-logistics/' + line.reservation.requestItemId + '?shipment=' + id,
+      check: async (now: Date) => {
+        if (receiving) {
+          const remaining = await this.receiptCapacity(tx, data);
+          if (remaining.lte(0) || (logistics.accountingVersion !== 1 &&
+            (line.reservation.status !== 'IN_TRANSIT' || !line.reservation.quantity.eq(remaining))))
+            throw new ConflictException('No eligible shipment quantity remains for receipt');
+        } else await this.assertDispatchReady(tx, data, now);
+      },
+    };
+  }
+
   private async validateDispatch(
     tx: Prisma.TransactionClient,
     data: Awaited<ReturnType<TransferLogisticsService['load']>>,
@@ -935,13 +993,12 @@ export class TransferLogisticsService
     return recorded;
   }
 
-  private async dispatch(
+  private async assertDispatchReady(
     tx: Prisma.TransactionClient,
     data: Awaited<ReturnType<TransferLogisticsService['load']>>,
-    actor: string,
     now: Date,
   ) {
-    const { transfer, logistics, line, source, destination } = data;
+    const { transfer, logistics, source, destination } = data;
     if (transfer.status !== 'READY_TO_DISPATCH')
       throw new ConflictException('The shipment is not ready for dispatch');
     const workflow = await activeWorkflow(tx, transfer.companyId, 'TRANSFER');
@@ -954,6 +1011,16 @@ export class TransferLogisticsService
         'Complete the required transfer approval before dispatch',
       );
     await this.validateDispatch(tx, data, now);
+  }
+
+  private async dispatch(
+    tx: Prisma.TransactionClient,
+    data: Awaited<ReturnType<TransferLogisticsService['load']>>,
+    actor: string,
+    now: Date,
+  ) {
+    const { transfer, logistics, line } = data;
+    await this.assertDispatchReady(tx, data, now);
     await dispatchReservedStock(
       tx,
       actor,
@@ -1287,7 +1354,7 @@ export class TransferLogisticsService
     const apply = () =>
       serializable(this.db, async (tx) => {
         const data = await this.load(tx, actor, id);
-        const { transfer, line, source, destination } = data;
+        const { transfer, line, destination } = data;
         if (!data.canReceive)
           throw new ForbiddenException(
             'Receipt requires authorization at the destination',
@@ -1308,19 +1375,7 @@ export class TransferLogisticsService
             );
           return this.present(data, tx, now);
         }
-        if (!['ARRIVED', 'PARTIALLY_RECEIVED'].includes(transfer.status))
-          throw new ConflictException('The shipment is not awaiting receipt');
-        if (!locationAcceptsActivity(transfer.destinationLocation))
-          throw new ConflictException('Destination cannot receive inventory');
-        await assertProjectOperations(
-          tx,
-          [source.projectId, destination.projectId],
-          'settle',
-        );
-        const remaining = line.dispatchedQuantity
-          .minus(line.receivedQuantity)
-          .minus(line.receivedDamagedQuantity)
-          .minus(line.receivedQuarantinedQuantity);
+        const remaining = await this.receiptCapacity(tx, data);
         if (usable.plus(damaged).gt(remaining))
           throw new ConflictException(
             'Receipt exceeds the quantity still in transit',

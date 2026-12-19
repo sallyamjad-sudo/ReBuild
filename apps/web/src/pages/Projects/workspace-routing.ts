@@ -6,12 +6,13 @@ export const workspaceLinks = [
   { key: 'material-matching', href: '/material-matching', label: 'Material matching' },
   { key: 'transfer-logistics', href: '/transfer-logistics', label: 'Transfer logistics' },
   { key: 'damage-waste', href: '/damage-waste', label: 'Damage & Waste' },
+  { key: 'traceability', href: '/traceability', label: 'Traceability' },
   { key: 'material-demand', href: '/material-demand', label: 'Material Demand' },
   { key: 'driver', href: '/driver', label: 'Driver Dashboard' },
 ] as const
 
 const landingOrder = ['projects', 'transfer-logistics', 'material-matching', 'inventory',
-  'damage-waste', 'approvals', 'location-map', 'material-demand', 'driver']
+  'damage-waste', 'traceability', 'approvals', 'location-map', 'material-demand', 'driver']
 
 export function workspaceFor(pathname: string) {
   if (/^\/projects\/map\/?$/.test(pathname)) return workspaceLinks[1]

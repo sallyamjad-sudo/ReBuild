@@ -1106,12 +1106,18 @@ to a traceable inventory entity.
 | status | ENUM | ACTIVE, REVOKED |
 | generatedAt | TIMESTAMP | NOT NULL |
 | revokedAt | TIMESTAMP | NULL |
+| issuedById | UUID | NULL, FK -> User.id |
+| revokedById | UUID | NULL, FK -> User.id |
+| revokeReason | VARCHAR(1000) | NULL |
+| replacesId | UUID | NULL, unique FK -> TraceabilityCode.id |
 
 Constraints:
 - UNIQUE(codeValue).
 - Exactly one of materialBatchId or inventoryStockId
   must be NOT NULL.
 - The referenced entity must belong to the same company.
+- At most one active code of each format per target.
+- The database enforces immutable identifier and target fields and requires a replacement to identify the same target and format as its revoked predecessor.
 - Codes must not contain passwords or sensitive credentials.
 - Codes must identify records rather than grant access.
 - A revoked code cannot authorize inventory actions.
@@ -1138,6 +1144,11 @@ Records a QR/barcode scanning event.
 | result | ENUM | SUCCESS, DENIED, INVALID |
 | scannedAt | TIMESTAMP | NOT NULL |
 | notes | TEXT | NULL |
+| source | VARCHAR(16) | NULL, CAMERA, IMAGE, MANUAL, WEDGE, LINK |
+| reasonCode | VARCHAR(50) | NULL |
+| operationId | UUID | NULL, validated Transfer.id |
+| requestKey | UUID | NULL, unique with scannedById |
+| fingerprint | VARCHAR(64) | NULL |
 
 Constraints:
 - Each scan must reference an existing traceability code.
@@ -1155,6 +1166,8 @@ Relationships:
 - Each ScanEvent references one TraceabilityCode.
 - Each ScanEvent is performed by one User.
 - A ScanEvent may reference one InventoryLocation.
+
+`TraceabilityAttempt` separately records unresolved and malformed scans with actor, timestamp, result reason, input source, scan type and request identity. It stores no submitted text. Company linkage is optional and is set only when the scanner has unambiguous company-wide scan scope. [QR & Barcode Traceability](../features/qr-barcode-traceability.md)
 
 ## 33. InventoryInspection
 

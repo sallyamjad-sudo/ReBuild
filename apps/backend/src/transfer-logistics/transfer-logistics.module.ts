@@ -11,6 +11,7 @@ import { TransferLogisticsService } from './transfer-logistics.service.js';
 @Module({
   imports: [AuthModule, NotificationsModule],
   controllers: [TransferLogisticsController],
+  exports: [TransferLogisticsService],
   providers: [
     TransferLogisticsService,
     TransferRouteProvider,

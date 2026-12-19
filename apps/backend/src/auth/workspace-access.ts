@@ -2,6 +2,7 @@ import { approvalPermissions } from '../approvals/approval-permissions.js';
 import { permissions as project } from '../projects/project-permissions.js';
 import { logisticsPermissions as logistics } from '../transfer-logistics/logistics-authorization.js';
 import { damagePermissions } from '../damage-waste/damage-rules.js';
+import { tracePermissions } from '../traceability/traceability-policy.js';
 
 const access = {
   projects: [project.read, project.create],
@@ -19,6 +20,7 @@ const access = {
   ],
   'transfer-logistics': [logistics.read, logistics.receive],
   'damage-waste': [damagePermissions.read],
+  traceability: [tracePermissions.read, tracePermissions.scan],
   'material-demand': ['material_requests.read', 'surplus_shortage.create'],
   driver: [logistics.driver],
 };

@@ -1,6 +1,7 @@
 import type { Prisma } from '../generated/prisma/client.js';
 
 const auditFields = {
+  TraceabilityCode: ['companyId', 'materialBatchId', 'inventoryStockId', 'codeType', 'status', 'generatedAt', 'revokedAt', 'revokeReason', 'replacesId'],
   Reservation: ['requestItemId', 'inventoryStockId', 'projectAllocationId', 'quantity', 'status', 'releasedAt'],
   ProjectAllocation: ['inventoryStockId', 'projectId', 'quantity'],
   MatchConfirmation: ['matchResultId', 'requestItemId', 'confirmedById', 'reservedQuantity', 'reservationCount'],

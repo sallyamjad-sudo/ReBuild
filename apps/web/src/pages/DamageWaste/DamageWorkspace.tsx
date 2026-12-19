@@ -20,7 +20,9 @@ export default function DamageWorkspace({ access, reportId }: { access: Access; 
   const [filters, setFilters] = useState('')
   const [revision, refresh] = useState(0)
   const [page, setPage] = useState(1)
-  const [creating, setCreating] = useState(false)
+  const stockParam = new URLSearchParams(globalThis.location?.search ?? '').get('stock')
+  const initialStock = stockParam && /^[a-f0-9-]{36}$/i.test(stockParam) ? stockParam : undefined
+  const [creating, setCreating] = useState(!!initialStock)
   const receiptLink = useMutation(access)
   const receiptId = new URLSearchParams(globalThis.location?.search ?? '').get('receipt')
   const queue = reportTab[tab]
@@ -44,7 +46,7 @@ export default function DamageWorkspace({ access, reportId }: { access: Access; 
       {tabs.map(value => <button key={value} type="button" aria-current={tab === value ? 'page' : undefined}
         onClick={() => { setTab(value); setPage(1) }}>{value}</button>)}
     </nav>
-    {creating && <ReportForm access={access} close={() => { setCreating(false); refresh(value => value + 1) }} />}
+    {creating && <ReportForm access={access} initialStock={initialStock} close={() => { setCreating(false); refresh(value => value + 1) }} />}
     {data?.canReport && receiptId && /^[a-f0-9-]{36}$/i.test(receiptId) && <section className="dw-panel">
       <h2>Historical damaged receipt</h2>
       <p>Verify the receipt and link its damaged quantity at the destination.</p>
@@ -162,11 +164,12 @@ function AlertList({ alerts }: { alerts: Alert[] }) {
   </li>)}</ul>
 }
 
-function ReportForm({ access, close }: { access: Access; close: () => void }) {
+function ReportForm({ access, close, initialStock }: { access: Access; close: () => void; initialStock?: string }) {
   const [search, setSearch] = useState('')
+  const [linkedStock, setLinkedStock] = useState(initialStock)
   const [stockPage, setStockPage] = useState(1)
-  const [locationId, setLocation] = useState('')
-  const [rowId, setRow] = useState('')
+  const [chosenLocation, setLocation] = useState('')
+  const [chosenStock, setRow] = useState('')
   const [source, setSource] = useState<Source>('USABLE')
   const [quantity, setQuantity] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -178,8 +181,11 @@ function ReportForm({ access, close }: { access: Access; close: () => void }) {
   const pending = useRef(false)
   useEffect(() => () => { previews.forEach(url => URL.revokeObjectURL(url)) }, [previews])
   const response = useQuery<{ items: Stock[]; hasMore: boolean }>(access, path + '/stock?page=' + stockPage +
-    (search ? '&search=' + encodeURIComponent(search) : ''))
+    (search ? '&search=' + encodeURIComponent(search) : '') + (linkedStock ? '&stockId=' + linkedStock : ''))
   const choices = response?.data?.items ?? []
+  const linked = choices.find(stock => stock.id === linkedStock)
+  const locationId = chosenLocation || linked?.locationId || ''
+  const rowId = chosenStock || linked?.id || ''
   const locations = [...new Map(choices.map(row => [row.locationId, row.projectName + ' · ' + row.locationName])).entries()]
   const row = choices.find(stock => stock.id === rowId && stock.locationId === locationId)
   const valid = !!row && quantityValid(quantity, row.eligible[source])
@@ -225,6 +231,7 @@ function ReportForm({ access, close }: { access: Access; close: () => void }) {
       <form className="dw-stock-search" onSubmit={event => {
         event.preventDefault()
         setSearch(String(new FormData(event.currentTarget).get('stockSearch') ?? ''))
+        setLinkedStock(undefined)
         setLocation(''); setRow(''); setStockPage(1)
       }}>
         <label>Find material or batch<input name="stockSearch" type="search" disabled={!!status || !!createdId} /></label>
