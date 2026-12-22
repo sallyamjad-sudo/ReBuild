@@ -1,4 +1,6 @@
+import { isUUID } from 'class-validator';
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -69,6 +71,7 @@ export class AuthorizationScopeService {
   }
 
   async resolveRequestItem(requestItemId: string): Promise<PermissionScope> {
+    if (!isUUID(requestItemId)) throw new BadRequestException('Invalid material request item ID');
     const item = await this.prisma.materialRequestItem.findUnique({
       where: { id: requestItemId },
       select: { requestId: true },
@@ -84,5 +87,21 @@ export class AuthorizationScopeService {
     });
     if (!result) throw new NotFoundException('Matching result not found');
     return this.resolveMaterialRequest(result.requestItem.requestId);
+  }
+
+  async resolveInventoryLocation(locationId: string): Promise<PermissionScope> {
+    if (!isUUID(locationId)) throw new BadRequestException('Invalid location UUID');
+    const row = await this.prisma.inventoryLocation.findUnique({
+      where: { id: locationId },
+      include: { site: { include: { project: true } }, warehouse: { include: { project: true } } },
+    });
+    if (!row?.isActive) throw new NotFoundException('Inventory location not found or inactive');
+    const { companyId, site, warehouse } = row;
+    if (site && !warehouse && row.siteId && site.project.companyId === companyId)
+      return { companyId, projectId: site.projectId, siteId: row.siteId };
+    if (warehouse && !site && warehouse.isActive && warehouse.companyId === companyId &&
+        (warehouse.projectId ? warehouse.project?.companyId === companyId : !warehouse.project))
+      return { companyId, projectId: warehouse.projectId ?? undefined };
+    throw new ForbiddenException(warehouse ? 'Invalid warehouse scope' : 'Invalid inventory location scope');
   }
 }

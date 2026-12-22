@@ -20,7 +20,9 @@ function stale(message: string): never {
 export class MatchConfirmationService {
   constructor(private readonly prisma: PrismaService, private readonly auth: AuthorizationService) {}
 
-  async confirm(matchResultId: string, body: { confirmedById?: string }) {
+  async confirm(matchResultId: string, body: { confirmedById?: string }, expected?: {
+    requestItemId: string; lines: { stockId: string; quantity: Prisma.Decimal }[];
+  }) {
     const confirmedById = body?.confirmedById;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuid.test(matchResultId) || !confirmedById || !uuid.test(confirmedById)) {
@@ -45,6 +47,16 @@ export class MatchConfirmationService {
           if (!user) throw new NotFoundException('Confirming user not found');
           if (user.status !== 'ACTIVE') throw new BadRequestException('Confirming user is not active');
           const item = result.requestItem;
+          if (expected) {
+            if (item.id !== expected.requestItemId || result.algorithmVersion !== algorithmVersion ||
+                expected.lines.length !== result.matchCandidates.length ||
+                !result.matchCandidates.every(c => expected.lines.some(l =>
+                  l.stockId === c.inventoryStockId && l.quantity.eq(c.proposedQuantity))))
+              stale('Recommendation differs from the authorized matching proposal');
+            const {companyId,projectId,siteId}=item.request;
+            await this.auth.assertPermissions(confirmedById,['optimization.run','optimization.read'],
+              {companyId,projectId,siteId},tx);
+          }
           const site = await authorizeDestination(tx, this.auth, confirmedById, item, 'confirm');
           if (result.matchConfirmation) throw new ConflictException('Matching result is already confirmed');
           const now = new Date();

@@ -9,10 +9,17 @@ export const workspaceLinks = [
   { key: 'traceability', href: '/traceability', label: 'Traceability' },
   { key: 'material-demand', href: '/material-demand', label: 'Material Demand' },
   { key: 'driver', href: '/driver', label: 'Driver Dashboard' },
+  { key: 'assessments', href: '/assessments', label: 'Assessments' },
+  { key: 'optimization', href: '/optimization', label: 'Transfer vs purchase' },
+  { key: 'what-if', href: '/what-if', label: 'What-if simulation' },
+  { key: 'procurement', href: '/procurement', label: 'BOQ & procurement' },
+  { key: 'suppliers', href: '/suppliers', label: 'Supplier intelligence' },
+  { key: 'analytics', href: '/analytics', label: 'Analytics & sustainability' },
+  { key: 'predictive', href: '/predictive', label: 'Predictive analytics' },
 ] as const
 
 const landingOrder = ['projects', 'transfer-logistics', 'material-matching', 'inventory',
-  'damage-waste', 'traceability', 'approvals', 'location-map', 'material-demand', 'driver']
+  'damage-waste', 'traceability', 'approvals', 'location-map', 'material-demand', 'driver', 'assessments', 'optimization', 'what-if', 'procurement', 'suppliers', 'analytics', 'predictive']
 
 export function workspaceFor(pathname: string) {
   if (/^\/projects\/map\/?$/.test(pathname)) return workspaceLinks[1]

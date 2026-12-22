@@ -8,6 +8,7 @@ import {
 } from '../../test/approval-fixture.js';
 import { verifyInventoryTestUrl } from '../../test/inventory-fixture.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { verifyQaDatabaseIdentity } from '../../test/qa-database-safety.js';
 
 const dbSuite =
   process.env.RUN_DB_INTEGRATION === '1' ? describe : describe.skip;
@@ -19,6 +20,7 @@ dbSuite('Approval PostgreSQL constraints', () => {
   beforeAll(async () => {
     const url = verifyInventoryTestUrl(process.env.DATABASE_URL);
     db = new PrismaService(new ConfigService({ DATABASE_URL: url }));
+    await verifyQaDatabaseIdentity(db);
     fixture = await createApprovalFixture(db, randomUUID());
   }, 45000);
 

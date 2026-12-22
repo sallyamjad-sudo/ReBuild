@@ -1,3 +1,4 @@
+import { linkedDemand, purchasedCoverage } from '../project-fulfillment/commitment-balance.js';
 import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
 import { isExpired } from '../inventory/inventory-quantities.js';
 import { assertLocationAcceptsActivity, assertProjectOperation, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
@@ -94,7 +95,7 @@ export class ReservationsService {
   }
 
   private parseQuantity(value: unknown): Prisma.Decimal {
-    const text = String(value ?? '');
+    const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 
     if (!/^\d{1,15}(\.\d{1,3})?$/.test(text)) {
       throw new BadRequestException(
@@ -247,7 +248,7 @@ export class ReservationsService {
         tx.materialRequestItem.findUnique({
           where: { id: requestItemId },
           include: {
-            request: true,
+            request: true, materialDemands: linkedDemand,
             material: { include: matchingMaterial },
           },
         }),
@@ -393,7 +394,7 @@ export class ReservationsService {
         );
 
       if (
-        alreadyRequested
+        alreadyRequested.plus(purchasedCoverage(item))
           .plus(quantity)
           .gt(item.requestedQuantity)
       ) {
@@ -614,12 +615,12 @@ export class ReservationsService {
         // Keep the original response relations,
         // but remove internal authorization joins.
         const {
-          request,
+          request: _request,
           ...requestItemData
         } = reservation.requestItem;
 
         const {
-          location,
+          location: _location,
           ...inventoryStockData
         } = reservation.inventoryStock;
 
@@ -667,12 +668,12 @@ export class ReservationsService {
     );
 
     const {
-      request,
+      request: _request,
       ...requestItemData
     } = reservation.requestItem;
 
     const {
-      location,
+      location: _location,
       ...inventoryStockData
     } = reservation.inventoryStock;
 

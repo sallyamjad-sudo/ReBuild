@@ -58,7 +58,7 @@ describe('MaterialMatchingService', () => {
           materialId,
           requestedQuantity: D(100),
           unit: 'm3',
-          singleBatchOnly: false,
+          materialDemands: [], singleBatchOnly: false,
           technicalRequirements: null,
           material: { isActive: true, baseUnit: 'm3', name: 'Concrete', categoryId: 'concrete',
             category: { isActive: true, name: 'Concrete', categoryAttributes: [] }, materialAttributeValues: [] },

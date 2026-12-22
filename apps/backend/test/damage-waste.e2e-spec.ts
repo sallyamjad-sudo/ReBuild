@@ -12,6 +12,7 @@ import {
 import { AppModule } from '../src/app.module.js';
 import { evaluateOptions } from '../src/damage-waste/damage-rules.js';
 import { quantity as decimalQuantity } from '../src/inventory/inventory-quantities.js';
+import { requireQaDatabaseUrl } from './qa-database-safety.js';
 
 function validImage(width = 1) {
   function chunk(type: string, content: Buffer) {
@@ -170,8 +171,9 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION !== '1')(
     };
 
     beforeAll(async () => {
-      db = damageFixtureClient('rebuild_test_db');
-      seed = await createDamageFixture(db, 'rebuild_test_db');
+      const database = new URL(requireQaDatabaseUrl()).pathname.slice(1);
+      db = damageFixtureClient(database);
+      seed = await createDamageFixture(db, database);
       const mod = await Test.createTestingModule({
         imports: [AppModule],
       }).compile();

@@ -1,3 +1,4 @@
+import { linkedDemand, purchasedCoverage } from '../project-fulfillment/commitment-balance.js';
 import { createHash } from 'node:crypto';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AuthorizationService } from '../auth/authorization.service.js';
@@ -8,7 +9,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { compileRequirements, matchingMaterial } from './technical-requirements.js';
 
 export const matchingItemRelations = {
-  request: true,
+  request: true, materialDemands: linkedDemand,
   material: { include: matchingMaterial },
 } satisfies Prisma.MaterialRequestItemInclude;
 export type MatchingItem = Prisma.MaterialRequestItemGetPayload<{ include: typeof matchingItemRelations }>;
@@ -91,7 +92,7 @@ export async function loadMatchingContext(
     } },
   });
   const batchIds = new Set(covered.map((row) => row.inventoryStock.batchId));
-  const alreadyCovered = sum(covered.map((row) => row.quantity));
+  const alreadyCovered = sum(covered.map((row) => row.quantity)).plus(purchasedCoverage(item));
   if (covered.some((row) =>
     row.quantity.lte(0) || row.inventoryStock.batch.materialId !== item.materialId ||
     row.inventoryStock.location.companyId !== item.request.companyId) ||

@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "node --test test/*.test.mjs",
+    "test:e2e:browser": "node ../backend/tools/run-postgres-qa.mjs --only=rebuild_qa_v2_browser",
     "preview": "vite preview"
   },
   "dependencies": {

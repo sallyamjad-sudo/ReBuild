@@ -3,19 +3,14 @@ import { hash } from 'argon2';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { damagePermissions as p } from '../src/damage-waste/damage-rules.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { requireQaDatabaseUrl, verifyQaDatabaseIdentity } from '../test/qa-database-safety.js';
 
 export function damageFixtureClient(
-  database: 'rebuild_matching_qa' | 'rebuild_test_db',
+  database: string,
 ) {
-  const url = new URL(process.env.DATABASE_URL ?? '');
-  if (
-    !['127.0.0.1', 'localhost'].includes(url.hostname) ||
-    url.port !== '15433' ||
-    url.pathname !== '/' + database
-  )
-    throw new Error(
-      'Damage fixtures require the expected isolated ReBuild database at localhost:15433',
-    );
+  const url = new URL(requireQaDatabaseUrl());
+  if (url.pathname !== '/' + database)
+    throw new Error('Damage fixtures require the exact configured QA database');
   return new PrismaClient({
     adapter: new PrismaPg({ connectionString: url.href }),
   });
@@ -65,8 +60,9 @@ const roles = {
 
 export async function createDamageFixture(
   db: PrismaClient,
-  database: 'rebuild_matching_qa' | 'rebuild_test_db',
+  database: string,
 ) {
+  await verifyQaDatabaseIdentity(db);
   const [state] = await db.$queryRaw<
     { name: string }[]
   >`SELECT current_database() AS name`;

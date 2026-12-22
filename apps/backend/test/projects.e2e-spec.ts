@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { permissions as p } from '../src/projects/project-permissions.js';
+import { requireQaDatabaseUrl, verifyQaDatabaseIdentity } from './qa-database-safety.js';
 
 const dbSuite =
   process.env.RUN_DB_INTEGRATION === '1' ? describe : describe.skip;
@@ -41,16 +42,9 @@ dbSuite('Projects HTTP lifecycle (dedicated PostgreSQL)', () => {
   let permissionIds: Record<string, string>;
 
   beforeAll(async () => {
-    const url = new URL(process.env.DATABASE_URL ?? '');
-    if (
-      url.pathname !== '/rebuild_test_db' ||
-      !['localhost', '127.0.0.1'].includes(url.hostname) ||
-      url.port !== '15433'
-    ) {
-      throw new Error(
-        'Projects integration requires localhost:15433/rebuild_test_db',
-      );
-    }
+    const url = requireQaDatabaseUrl();
+    if (process.env.DATABASE_URL !== url)
+      throw new Error('Projects integration requires the explicit isolated QA URL');
     const module = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -64,10 +58,11 @@ dbSuite('Projects HTTP lifecycle (dedicated PostgreSQL)', () => {
     );
     await app.init();
     db = app.get(PrismaService);
+    await verifyQaDatabaseIdentity(db);
     const [connection] = await db.$queryRaw<
       Array<{ database_name: string }>
     >`SELECT current_database() AS database_name`;
-    if (connection?.database_name !== 'rebuild_test_db')
+    if (connection?.database_name !== process.env.REBUILD_QA_DATABASE_NAME)
       throw new Error('Unexpected database');
     verified = true;
     await db.company.createMany({

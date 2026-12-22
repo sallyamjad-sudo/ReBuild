@@ -11,6 +11,9 @@ import { useQuery, type Access } from './project-hooks'
 import { workspaceRouting } from './workspace-routing'
 import './projects.css'
 
+import type { Grant } from '../Planning/contracts'
+import { isPlanning } from '../Planning/contracts'
+const Planning = lazy(() => import('../Planning/Planning'))
 const InventoryWorkspace = lazy(() => import('../Inventory/InventoryWorkspace'))
 const ApprovalsWorkspace = lazy(() => import('../Approvals/ApprovalsWorkspace'))
 const MatchingWorkspace = lazy(() => import('../MaterialMatching/MatchingWorkspace'))
@@ -18,7 +21,6 @@ const LogisticsWorkspace = lazy(() => import('../TransferLogistics/LogisticsWork
 const DamageWorkspace = lazy(() => import('../DamageWaste/DamageWorkspace'))
 const TraceabilityWorkspace = lazy(() => import('../Traceability/TraceabilityWorkspace'))
 const DriverWorkspace = lazy(() => import('../TransferLogistics/DriverWorkspace'))
-const MaterialDemand = lazy(() => import('../MaterialDemand/MaterialDemand'))
 
 export default function ProjectsPage() {
   const [session, setSession] = useState(readSession)
@@ -59,7 +61,7 @@ export default function ProjectsPage() {
 
 function AuthenticatedWorkspace({ access, freshLogin, signOut }: { access: Access; freshLogin: boolean; signOut: () => void }) {
   const [revision, refresh] = useState(0)
-  const result = useQuery<{ workspaces: string[] }>(access, '/auth/workspaces', revision)
+  const result = useQuery<{ workspaces: string[]; grants?: Grant[] }>(access, '/auth/workspaces', revision)
   const permissions = Array.isArray(result?.data?.workspaces) ? result.data.workspaces : []
   const { links, current, landing, permitted, redirect } =
     workspaceRouting(location.pathname, location.search, permissions, freshLogin)
@@ -78,17 +80,6 @@ function AuthenticatedWorkspace({ access, freshLogin, signOut }: { access: Acces
     <span>{access.session.name}</span>
     <button type="button" onClick={signOut}>Sign out</button>
   </div>
-
-  if (permitted && workspace === 'material-demand') {
-    return <>
-      <header className="pm-root pm-demand-session">
-        {landing && landing.key !== 'material-demand' && <a href={landing.href}>Back to {landing.label}</a>}
-        <NotificationBell access={access} workspaces={permissions} />
-        {account}
-      </header>
-      <MaterialDemand />
-    </>
-  }
 
   return <div className={driverOnly ? 'pm-root pm-driver-shell' : 'pm-root'}>
     <aside className="pm-sidebar">
@@ -109,6 +100,7 @@ function AuthenticatedWorkspace({ access, freshLogin, signOut }: { access: Acces
           <p>{links.length ? 'Your current permissions do not include this workspace.' : 'Ask your company administrator for workspace access.'}</p>
           {landing && <a href={landing.href}>Open {landing.label}</a>}
         </section>
+        : isPlanning(workspace) ? <Planning key={workspace} access={access} area={workspace} grants={result.data?.grants ?? []} />
         : workspace === 'driver' ? <DriverWorkspace access={access} />
         : workspace === 'transfer-logistics' ? <LogisticsWorkspace access={access} requestItemId={id} />
         : workspace === 'damage-waste' ? <DamageWorkspace key={id ?? 'list'} access={access} reportId={id} />

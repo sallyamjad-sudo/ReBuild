@@ -36,6 +36,7 @@ import {
 import { timeline, timelineCategories } from './traceability-timeline.js';
 
 const domainPermissions = [
+  'supplier-intelligence.read',
   'stock_movement.read',
   'inventory.inspection.read',
   'reservation.read',
@@ -371,7 +372,8 @@ export class TraceabilityPassportService {
           batch: {
             id: batch.id,
             code: batch.batchCode,
-            supplier: batch.supplier?.name ?? null,
+            supplier: batch.ownerCompanyId && allows(grants, 'supplier-intelligence.read', { companyId: batch.ownerCompanyId })
+              ? batch.supplier?.name ?? null : null,
             receivedAt: batch.receivedAt,
             manufacturedAt: batch.manufacturedAt,
             expiresAt: batch.expiresAt,

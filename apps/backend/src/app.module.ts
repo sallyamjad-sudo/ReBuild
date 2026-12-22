@@ -1,3 +1,10 @@
+import { PredictiveAnalyticsModule } from './predictive-analytics/predictive-analytics.module.js';
+import { ProjectAnalyticsModule } from './project-analytics/project-analytics.module.js';
+import { SupplierIntelligenceModule } from './supplier-intelligence/supplier-intelligence.module.js';
+import { ProjectFulfillmentModule } from './project-fulfillment/project-fulfillment.module.js';
+import { WhatIfSimulationModule } from './what-if-simulation/what-if-simulation.module.js';
+import { TransferPurchaseOptimizationModule } from './transfer-purchase-optimization/transfer-purchase-optimization.module.js';
+import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortage.module.js';
 
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -31,6 +38,13 @@ import { TraceabilityModule } from './traceability/traceability.module.js';
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+    SurplusShortageModule,
+    TransferPurchaseOptimizationModule,
+    WhatIfSimulationModule,
+    ProjectFulfillmentModule,
+    SupplierIntelligenceModule,
+    ProjectAnalyticsModule,
+    PredictiveAnalyticsModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,

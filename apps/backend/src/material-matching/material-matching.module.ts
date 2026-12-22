@@ -10,6 +10,7 @@ import { SemanticMatchingProvider } from './semantic-matching.provider.js';
 
 @Module({
   imports: [AuthModule],
+  exports: [MatchConfirmationService],
   controllers: [MaterialMatchingController],
   providers: [
     MaterialMatchingService,

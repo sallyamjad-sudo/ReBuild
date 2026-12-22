@@ -7,6 +7,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const messages: Record<string, string> = {
+  PURCHASE_RECEIVED: 'A purchase receipt has been recorded.',
   TRANSFER_APPROVAL_REQUESTED: 'A transfer needs your approval.',
   TRANSFER_APPROVED: 'Your transfer was approved and can be prepared.',
   TRANSFER_REJECTED: 'Your transfer approval was rejected or cancelled.',
@@ -38,7 +39,7 @@ const messages: Record<string, string> = {
   TRACEABILITY_REPLACED: 'A traceability identifier was replaced. Update its label.',
   TRACEABILITY_REVIEW: 'A traceability scan needs operational review.',
 };
-type Resource = 'APPROVAL' | 'TRANSFER' | 'DRIVER' | 'DAMAGE' | 'MATERIAL_REQUEST' | 'TRACEABILITY' | 'TRACE_ALERT';
+type Resource = 'PROCUREMENT' | 'APPROVAL' | 'TRANSFER' | 'DRIVER' | 'DAMAGE' | 'MATERIAL_REQUEST' | 'TRACEABILITY' | 'TRACE_ALERT';
 
 @Injectable()
 export class NotificationsService {
@@ -160,7 +161,9 @@ export class NotificationsService {
           resourceType,
         } = row;
         const href =
-          resourceType === 'TRACEABILITY'
+          resourceType === 'PROCUREMENT'
+            ? '/procurement?order=' + resourceId + '&company=' + row.companyId
+            : resourceType === 'TRACEABILITY'
             ? '/traceability?identifier=' + resourceId
             : resourceType === 'TRACE_ALERT'
               ? '/traceability?tab=alerts'

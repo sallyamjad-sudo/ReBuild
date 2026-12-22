@@ -71,7 +71,7 @@ export class MaterialRequestsService {
   }
 
   private parseQuantity(value: unknown): Prisma.Decimal {
-    const text = String(value ?? '');
+    const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 
     if (!/^\d{1,15}(\.\d{1,3})?$/.test(text)) {
       throw new BadRequestException(

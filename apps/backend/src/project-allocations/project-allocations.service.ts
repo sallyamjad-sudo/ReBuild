@@ -66,7 +66,7 @@ export class ProjectAllocationsService {
   }
 
   private parseQuantity(value: unknown, allowZero = false): Prisma.Decimal {
-    const text = String(value ?? '');
+    const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 
     if (!/^\d{1,15}(\.\d{1,3})?$/.test(text)) {
       throw new BadRequestException(
@@ -375,7 +375,7 @@ export class ProjectAllocationsService {
         // Remove the internal location join
         // while preserving the API response.
         const {
-          location,
+          location: _location,
           ...inventoryStockData
         } = allocation.inventoryStock;
 
@@ -421,7 +421,7 @@ export class ProjectAllocationsService {
     );
 
     const {
-      location,
+      location: _location,
       ...inventoryStockData
     } = allocation.inventoryStock;
 

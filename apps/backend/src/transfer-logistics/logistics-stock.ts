@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import {
   assertBalanceFits,
   availability,
@@ -450,6 +450,7 @@ export async function updateRequestFulfillment(
   tx: Prisma.TransactionClient,
   item: MatchingItem,
   actor: string,
+  acceptedQuantity: Prisma.Decimal,
 ) {
   const rows = await tx.materialRequestItem.findMany({
     where: { requestId: item.requestId },
@@ -468,21 +469,48 @@ export async function updateRequestFulfillment(
   ).length;
   const status =
     rows.length === fulfilledItems ? 'FULFILLED' : 'PARTIALLY_FULFILLED';
-  if (!openRequest(item) || item.request.status === status) return;
-  const updated = await tx.materialRequest.update({
-    where: { id: item.requestId },
-    data: { status },
+  if (openRequest(item) && item.request.status !== status) {
+    const updated = await tx.materialRequest.update({
+      where: { id: item.requestId },
+      data: { status },
+    });
+    await auditProject(tx, {
+      companyId: updated.companyId,
+      projectId: updated.projectId,
+      actorUserId: actor,
+      entityType: 'MaterialRequest',
+      entityId: updated.id,
+      action: 'MATERIAL_REQUEST_FULFILLMENT_UPDATED',
+      before: item.request,
+      after: { ...updated, fulfilledItems },
+    });
+  }
+  let remaining = acceptedQuantity;
+  const demands = await tx.materialDemand.findMany({
+    where: { requestItemId: item.id, status: { not: 'CANCELLED' } },
+    orderBy: { id: 'asc' },
   });
-  await auditProject(tx, {
-    companyId: updated.companyId,
-    projectId: updated.projectId,
-    actorUserId: actor,
-    entityType: 'MaterialRequest',
-    entityId: updated.id,
-    action: 'MATERIAL_REQUEST_FULFILLMENT_UPDATED',
-    before: item.request,
-    after: { ...updated, fulfilledItems },
-  });
+  for (const demand of demands) {
+    if (remaining.lte(0)) break;
+    const accepted = Prisma.Decimal.min(
+      remaining,
+      demand.requiredQuantity.minus(demand.fulfilledQuantity),
+    );
+    if (accepted.lte(0)) continue;
+    const fulfilledQuantity = demand.fulfilledQuantity.plus(accepted);
+    await tx.materialDemand.update({
+      where: { id: demand.id },
+      data: {
+        fulfilledQuantity,
+        status: fulfilledQuantity.eq(demand.requiredQuantity)
+          ? 'FULFILLED'
+          : 'PARTIALLY_FULFILLED',
+      },
+    });
+    remaining = remaining.minus(accepted);
+  }
+  if (remaining.gt(0) && demands.length)
+    throw new ConflictException('Transfer receipt exceeds linked demand');
 }
 
 export const transferLineDetails = {

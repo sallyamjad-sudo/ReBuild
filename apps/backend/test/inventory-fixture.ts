@@ -2,18 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { hash } from 'argon2';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { accessCodes } from '../src/inventory/inventory-scope.js';
+import { requireQaDatabaseUrl, verifyQaDatabaseIdentity } from './qa-database-safety.js';
 
 export function verifyInventoryTestUrl(value: string | undefined) {
-  const url = new URL(value ?? '');
-  if (
-    !['localhost', '127.0.0.1'].includes(url.hostname) ||
-    url.port !== '15433' ||
-    url.pathname !== '/rebuild_test_db'
-  )
-    throw new Error(
-      'Inventory fixtures require localhost:15433/rebuild_test_db',
-    );
-  return url.href;
+  if (!value || value !== requireQaDatabaseUrl())
+    throw new Error('Inventory fixtures require the explicit isolated QA URL');
+  return value;
 }
 
 export async function createInventoryFixture(
@@ -22,10 +16,11 @@ export async function createInventoryFixture(
   demo = false,
 ) {
   verifyInventoryTestUrl(process.env.DATABASE_URL);
+  await verifyQaDatabaseIdentity(db);
   const [database] = await db.$queryRaw<
     { name: string }[]
   >`SELECT current_database() AS name`;
-  if (database?.name !== 'rebuild_test_db')
+  if (database?.name !== process.env.REBUILD_QA_DATABASE_NAME)
     throw new Error('Unexpected database');
   const label = randomUUID().slice(0, 8);
   const passwordHash = await hash(password);

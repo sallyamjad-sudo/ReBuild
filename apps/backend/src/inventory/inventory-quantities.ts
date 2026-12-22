@@ -63,6 +63,32 @@ export type StockQuantities = Balances &
     select: typeof commitments;
   }>;
 
+// ACTIVE remains encumbered until released or expired by a persisted transition.
+// Standalone holds exclude allocations, whose entire quantity is already committed.
+export function freeBalance(usable: Prisma.Decimal, allocated: Prisma.Decimal, standalone: Prisma.Decimal) {
+  return new ExactDecimal(usable).minus(allocated).minus(standalone);
+}
+
+export function activePlanningLocation(companyId:string) {
+  const project = {companyId,status:'ACTIVE' as const};
+  return {OR:[
+    {warehouseId:null,site:{status:'ACTIVE',project}},
+    {siteId:null,warehouse:{companyId,isActive:true,warehouseType:'PROJECT',project}},
+    {siteId:null,warehouse:{companyId,isActive:true,warehouseType:'CENTRAL',projectId:null}},
+  ]} satisfies Prisma.InventoryLocationWhereInput;
+}
+
+export function planningBatch(companyId: string, materialId?: string, now = new Date()) {
+  return {
+    materialId, isActive: true, material: { isActive: true, category: { isActive: true } },
+    AND: [
+      { OR: [{ ownerCompanyId: null }, { ownerCompanyId: companyId }] },
+      { OR: [{ supplierId: null }, { supplier: { companyId, status: 'ACTIVE' } }] },
+      { OR: [{ expiresAt: null }, { expiresAt: { gte: todayUtc(now) } }] },
+    ],
+  } satisfies Prisma.MaterialBatchWhereInput;
+}
+
 export function availability(stock: StockQuantities) {
   const reservedByAllocation = new Map<string, Prisma.Decimal>();
   const standalone: Prisma.Decimal[] = [];
@@ -101,9 +127,7 @@ export function availability(stock: StockQuantities) {
   const reservedQuantity = sum(
     stock.reservations.map((record) => record.quantity),
   );
-  const freeQuantity = new ExactDecimal(stock.usableQuantity)
-    .minus(allocatedQuantity)
-    .minus(reservedWithoutAllocation);
+  const freeQuantity = freeBalance(stock.usableQuantity, allocatedQuantity, reservedWithoutAllocation);
   const issues = [];
   if (Object.values(balances).some((value) => value.lt(0)))
     issues.push('Negative condition balance');

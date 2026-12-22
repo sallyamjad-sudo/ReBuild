@@ -16,6 +16,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { MatchConfirmationService } from './match-confirmation.service.js';
 import { MaterialMatchingService } from './material-matching.service.js';
 import { SemanticMatchingProvider } from './semantic-matching.provider.js';
+import { requireQaDatabaseUrl, verifyQaDatabaseIdentity } from '../../test/qa-database-safety.js';
 
 const enabled = process.env.RUN_DB_INTEGRATION === '1';
 const integration = enabled ? describe : describe.skip;
@@ -37,14 +38,9 @@ let matching: MaterialMatchingService;
 
 // This helper deliberately avoids modifying the ordinary development database.
 function requireTestUrl(): string {
-  const raw = process.env.DATABASE_URL;
-  if (!raw) throw new Error('DATABASE_URL is required');
-  const url = new URL(raw);
-  if (url.pathname !== '/rebuild_test_db' ||
-      !['localhost', '127.0.0.1'].includes(url.hostname) ||
-      url.port !== '15433') {
-    throw new Error('SAFETY STOP: integration tests require localhost:15433/rebuild_test_db');
-  }
+  const raw = requireQaDatabaseUrl();
+  if (process.env.DATABASE_URL !== raw)
+    throw new Error('Match confirmation requires the explicit QA URL');
   return raw;
 }
 
@@ -165,13 +161,7 @@ integration('Match confirmation — real PostgreSQL integration', () => {
     const url = requireTestUrl();
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
     await db.$connect();
-    const actual = await db.$queryRawUnsafe<Array<{ database_name: string }>>(
-      'SELECT current_database() AS database_name',
-    );
-    if (actual[0]?.database_name !== 'rebuild_test_db') {
-      await db.$disconnect();
-      throw new Error('SAFETY STOP: connected to the wrong database');
-    }
+    await verifyQaDatabaseIdentity(db as unknown as PrismaService);
     permissionIds = await Promise.all(['material_matching.confirm', 'material_matching.run', 'reservation.create'].map(async (code) => {
       const existing = await db.permission.findUnique({ where: { code } });
       if (existing && !existing.isActive) throw new Error('Required permission is disabled in the dedicated database');

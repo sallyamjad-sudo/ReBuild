@@ -11,6 +11,9 @@
 **/dist/
 **/build/
 **/*.tsbuildinfo
+.qa-artifacts/
+apps/backend/.qa-upgrade-migrations/
+apps/backend/.qa-upgrade.config.ts
 
 # Generated Prisma AI skills
 **/.agents/skills/

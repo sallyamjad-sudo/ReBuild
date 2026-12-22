@@ -11,7 +11,8 @@ export function encodeLabel(value: string, type: 'QR' | 'BARCODE') {
     bcid: type === 'QR' ? 'qrcode' : 'code128',
     text: value,
     scale: type === 'QR' ? 5 : 3,
-    height: 13,
+    // A fixed bar height distorts the square module grid of a QR symbol.
+    ...(type === 'BARCODE' ? { height: 13 } : {}),
     paddingwidth: type === 'QR' ? 4 : 12,
     paddingheight: type === 'QR' ? 4 : 3,
     backgroundcolor: 'FFFFFF',

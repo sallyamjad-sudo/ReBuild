@@ -63,7 +63,7 @@ export class SemanticMatchingProvider {
 
   status() {
     return { state: this.state, reason: this.reason, model: this.model, revision: this.revision,
-      runtime: 'Transformers.js 3.8.1 / ONNX CPU', dtype: 'q8', pipelineVersion: '1' };
+      runtime: 'Transformers.js 4.3.2 / ONNX CPU', dtype: 'q8', pipelineVersion: '1' };
   }
 
   cacheStats() {
@@ -89,7 +89,15 @@ export class SemanticMatchingProvider {
           local_files_only: !this.allowDownload,
           session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 },
         });
-        extract.tokenizer.model_max_length = Math.min(extract.tokenizer.model_max_length || 128, 128);
+        const tokenizerConfig = (extract.tokenizer as unknown as {
+          _tokenizerConfig?: { model_max_length?: number };
+        })._tokenizerConfig;
+        if (!tokenizerConfig)
+          throw new Error('Transformers.js tokenizer length configuration is unavailable');
+        tokenizerConfig.model_max_length = Math.min(
+          extract.tokenizer.model_max_length || 128,
+          128,
+        );
         return extract;
       })().catch((error: unknown) => {
         this.pipeline = undefined;

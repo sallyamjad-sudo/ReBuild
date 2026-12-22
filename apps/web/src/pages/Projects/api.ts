@@ -134,9 +134,11 @@ export async function api<T>(
   if (session && session.expiresAt <= Date.now())
     throw new ApiError(401, 'Your session expired. Sign in again.')
   const headers = new Headers(options.headers)
-  if (options.body) headers.set('Content-Type', 'application/json')
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   if (session) headers.set('Authorization', `Bearer ${session.accessToken}`)
   const response = await fetch(`${apiBase}${path}`, { ...options, headers })
+  if (response.ok && options.headers && headers.get('Accept') === 'application/octet-stream')
+    return await response.blob() as T
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const message =

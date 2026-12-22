@@ -16,6 +16,7 @@ import {
   invalidThreshold,
   revokedThreshold,
 } from '../src/traceability/traceability-scan.service.js';
+import { requireQaDatabaseUrl } from './qa-database-safety.js';
 
 type Identifier = {
   id: string;
@@ -73,11 +74,12 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION !== '1')(
     let surviving: Identifier;
 
     beforeAll(async () => {
-      db = damageFixtureClient('rebuild_test_db');
-      fixture = await createDamageFixture(db, 'rebuild_test_db');
+      const database = new URL(requireQaDatabaseUrl()).pathname.slice(1);
+      db = damageFixtureClient(database);
+      fixture = await createDamageFixture(db, database);
       await grantTraceabilityFixture(
         db,
-        'rebuild_test_db',
+        database,
         fixture.company.id,
         fixture.users,
       );

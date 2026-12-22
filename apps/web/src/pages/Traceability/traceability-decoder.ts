@@ -1,5 +1,5 @@
 import { BrowserMultiFormatReader } from '@zxing/browser'
-import { BarcodeFormat } from '@zxing/library'
+import { BarcodeFormat, DecodeHintType } from '@zxing/library'
 
 export function decoder() {
   const reader = new BrowserMultiFormatReader()
@@ -40,6 +40,21 @@ export function paint(canvas: HTMLCanvasElement, frame: CanvasImageSource, width
   context.drawImage(frame, 0, 0, canvas.width, canvas.height)
 }
 
+// Keep camera/scene detection first. A square exported PNG can also be a single symbol.
+export function decodeUploadedCanvas(canvas: HTMLCanvasElement): string {
+  try {
+    return decoder().decodeFromCanvas(canvas).getText()
+  } catch (error) {
+    if (canvas.width !== canvas.height) throw error
+    const single = new BrowserMultiFormatReader()
+    single.setHints(new Map<DecodeHintType, unknown>([
+      [DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.QR_CODE]],
+      [DecodeHintType.PURE_BARCODE, true],
+    ]))
+    return single.decodeFromCanvas(canvas).getText()
+  }
+}
+
 export async function decodeImage(file: File) {
   if (!file.size || file.size > 8 * 1024 * 1024) throw new Error('Choose a PNG or JPEG under 8 MB.')
   const dimensions = imageSize(await file.arrayBuffer())
@@ -51,7 +66,7 @@ export async function decodeImage(file: File) {
   try {
     const canvas = document.createElement('canvas')
     paint(canvas, image, image.width, image.height)
-    try { return decoder().decodeFromCanvas(canvas).getText() }
+    try { return decodeUploadedCanvas(canvas) }
     catch { throw new Error('No readable QR or Code 128 identifier was found in this image.') }
   } finally { image.close() }
 }

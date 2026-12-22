@@ -1428,7 +1428,12 @@ export class TransferLogisticsService
           },
         });
         if (received.usable.gt(0))
-          await updateRequestFulfillment(tx, reservation.requestItem, actor);
+          await updateRequestFulfillment(
+            tx,
+            reservation.requestItem,
+            actor,
+            received.usable,
+          );
         const complete = received.outstanding.isZero();
         await this.setState(
           tx,

@@ -51,7 +51,7 @@ describe('ReservationsService security', () => {
     },
     requestedQuantity: new Prisma.Decimal(10),
     unit: 'PCS',
-    singleBatchOnly: false,
+    materialDemands: [], singleBatchOnly: false,
   };
 
   const stock = {

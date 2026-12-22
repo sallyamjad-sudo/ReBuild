@@ -66,7 +66,11 @@ function ItemWorkspace({ access, id }: { access: Access; id: string }) {
   const detail = useQuery<Shipment>(access, shipmentPath, revision + trackingRevision, {
     keepDataOnRefresh: true, retainDataOnTransientError: true,
   })
-  const shipment = detail?.data
+  // Keep the confirmed balance visible while the detail query still holds the pre-receipt row.
+  const [receiptUpdate, setReceiptUpdate] = useState<{ previous: Shipment; current: Shipment }>()
+  const shipment = receiptUpdate && receiptUpdate.previous === detail?.data
+    ? receiptUpdate.current
+    : detail?.data
   const driverOptions = useQuery<Driver[]>(access, shipment?.canAssignDriver ? `${shipmentPath}/drivers` : undefined, revision)
   const mutation = useMutation(access)
   const inTransit = shipment?.status === 'IN_TRANSIT'
@@ -135,6 +139,7 @@ function ItemWorkspace({ access, id }: { access: Access; id: string }) {
     if (!shipmentPath) return
     setSuccess(undefined)
     void submit<Shipment>(`${shipmentPath}/receipts`, 'POST', receipt, row => {
+      if (shipment) setReceiptUpdate({ previous: shipment, current: row })
       setSuccess(row.status === 'COMPLETED' ? 'Receipt complete.' : 'Partial receipt recorded.')
       refresh(value => value + 1)
     })

@@ -47,7 +47,7 @@ describe('MatchConfirmationService', () => {
         id: ITEM_ID,
         materialId: 'material-1',
         requestedQuantity: dec(70),
-        singleBatchOnly: true,
+        materialDemands: [], singleBatchOnly: true,
         unit: 'm3',
         technicalRequirements: null,
         material: { isActive: true, baseUnit: 'm3', category: { isActive: true, categoryAttributes: [] },

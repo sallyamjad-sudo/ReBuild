@@ -45,6 +45,10 @@ export class AuthController {
   @Get('workspaces')
   async workspaces(@Req() request: AuthenticatedRequest) {
     const grants = await this.authorization.grants(request.user.id, workspacePermissions);
-    return { workspaces: visibleWorkspaces(grants) };
+    return {
+      workspaces: visibleWorkspaces(grants),
+      grants: grants.map(({ code, companyId, projectId, siteId, expiresAt }) =>
+        ({ code, companyId, projectId, siteId, expiresAt })),
+    };
   }
 }

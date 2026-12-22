@@ -18,7 +18,8 @@ export type ScopeResource =
   | 'match-result'
   | 'project'
   | 'site'
-  | 'warehouse';
+  | 'warehouse'
+  | 'inventory-location';
 export const ScopeResourceType = (resource: ScopeResource) =>
   SetMetadata(SCOPE_RESOURCE_KEY, resource);
 
@@ -39,7 +40,8 @@ export class AuthorizationScopeGuard implements CanActivate {
       .switchToHttp()
       .getRequest<Request & { authorizationScope?: PermissionScope }>();
     const id =
-      request.params[resource === 'request-item' ? 'requestItemId' : 'id'];
+      request.params[resource === 'request-item' ? 'requestItemId' :
+        resource === 'inventory-location' ? 'locationId' : 'id'];
     if (typeof id !== 'string' || !isUUID(id))
       throw new BadRequestException('A valid resource UUID is required');
     request.authorizationScope = await this.resolve(resource, id);
@@ -74,6 +76,8 @@ export class AuthorizationScopeGuard implements CanActivate {
         return this.scopeService.resolveMaterialRequest(id);
       case 'request-item':
         return this.scopeService.resolveRequestItem(id);
+      case 'inventory-location':
+        return this.scopeService.resolveInventoryLocation(id);
       case 'match-result':
         return this.scopeService.resolveMatchResult(id);
     }

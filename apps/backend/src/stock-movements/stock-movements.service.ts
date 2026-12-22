@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   assertExpectedStock,
   assertFingerprint,
@@ -375,6 +375,27 @@ export class StockMovementsService {
         'The adjustment no longer matches the submitted balances.',
       );
     return async () => ({ movementIds: [(await prepared.write()).id] });
+  }
+
+  // Called inside the purchase receipt's serializable transaction only.
+  async postPurchaseReceipt(tx: Prisma.TransactionClient, actor: string, receiptId: string,
+    batchId: string, locationId: string, amounts: Record<Condition, Prisma.Decimal>) {
+    const stock = await tx.inventoryStock.upsert({
+      where: { batchId_locationId: { batchId, locationId } },
+      create: { batchId, locationId }, update: {},
+      include: movementStock, omit: { balanceRevision: false },
+    });
+    for (const condition of conditions) {
+      const amount = amounts[condition];
+      if (amount.isZero()) continue;
+      const prepared = await this.prepareMovement(tx, stock, actor, {
+        type: 'RECEIPT', condition, amount, subtract: false, key: randomUUID(),
+        fingerprint: createHash('sha256').update(receiptId + ':' + condition).digest('hex'),
+        reason: 'Purchase receipt ' + receiptId,
+      }, {});
+      await prepared.write();
+      Object.assign(stock, prepared.target);
+    }
   }
 
   private async prepareMovement(
