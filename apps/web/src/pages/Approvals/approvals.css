@@ -1,0 +1,89 @@
+.approval-workspace {
+  display: grid;
+  gap: 1rem;
+}
+
+.approval-workspace h1 {
+  margin: 0;
+}
+
+.approval-tabs,
+.approval-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.approval-tabs a {
+  border-bottom: 2px solid transparent;
+  padding: 0.5rem 0.75rem;
+}
+
+.approval-tabs a[aria-current] {
+  border-color: currentColor;
+  font-weight: 700;
+}
+
+.approval-filters label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: min(100%, 11rem);
+  max-width: 100%;
+}
+
+.approval-filters :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.approval-list,
+.approval-versions {
+  padding: 0;
+  list-style: none;
+}
+
+.approval-list li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: 0.8rem 0;
+  border-bottom: 1px solid #dce3e0;
+}
+
+.approval-timeline li {
+  margin-bottom: 0.65rem;
+  overflow-wrap: anywhere;
+}
+
+.approval-list p,
+.approval-timeline p {
+  margin: 0.3rem 0;
+}
+
+.approval-balances {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.approval-balances :is(th, td) {
+  padding: 0.45rem;
+  border-bottom: 1px solid #dce3e0;
+}
+
+.approval-balances caption {
+  text-align: left;
+  font-weight: 600;
+}
+
+.approval-identifier {
+  overflow-wrap: anywhere;
+}
+
+.approval-step,
+.approval-versions li {
+  margin: 0.65rem 0;
+}

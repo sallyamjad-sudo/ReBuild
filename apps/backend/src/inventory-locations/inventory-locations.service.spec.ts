@@ -1,3 +1,4 @@
+import { ProjectClosureService } from '../projects/project-closure.service.js';
 
 import {
   ForbiddenException,
@@ -33,6 +34,7 @@ describe('InventoryLocationsService - Authorization', () => {
     isActive: true,
     site: {
       id: siteId,
+      status: 'ACTIVE',
       projectId,
       project: {
         id: projectId,
@@ -51,11 +53,13 @@ describe('InventoryLocationsService - Authorization', () => {
     site: null,
     warehouse: {
       id: warehouseId,
-      companyId,
+      companyId, warehouseType: 'CENTRAL', projectId: null, project: null, isActive: true,
     },
   });
 
   const prisma = {
+    $transaction: vi.fn(),
+    project: { findMany: vi.fn() },
     company: {
       findUnique: vi.fn(),
     },
@@ -64,9 +68,6 @@ describe('InventoryLocationsService - Authorization', () => {
     },
     warehouse: {
       findUnique: vi.fn(),
-    },
-    companyMember: {
-      findMany: vi.fn(),
     },
     inventoryLocation: {
       findUnique: vi.fn(),
@@ -79,15 +80,19 @@ describe('InventoryLocationsService - Authorization', () => {
 
   const authorization = {
     assertPermission: vi.fn(),
+    grants: vi.fn(),
   };
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    prisma.$transaction.mockImplementation(async (work: (db: typeof prisma) => unknown) => work(prisma));
+    prisma.project.findMany.mockResolvedValue([{ status: 'ACTIVE' }]);
 
     const module: TestingModule =
       await Test.createTestingModule({
         providers: [
           InventoryLocationsService,
+          { provide: ProjectClosureService, useValue: { assertLocationCanDeactivate: vi.fn() } },
           {
             provide: PrismaService,
             useValue: prisma,
@@ -108,6 +113,7 @@ describe('InventoryLocationsService - Authorization', () => {
     });
 
     prisma.site.findUnique.mockResolvedValue({
+      status: 'ACTIVE',
       id: siteId,
       projectId,
       project: {
@@ -117,21 +123,19 @@ describe('InventoryLocationsService - Authorization', () => {
     });
 
     prisma.warehouse.findUnique.mockResolvedValue({
+      isActive: true,
       id: warehouseId,
-      companyId,
+      companyId, warehouseType: 'CENTRAL', projectId: null,
     });
 
     prisma.inventoryLocation.findUnique.mockResolvedValue(
       makeSiteLocation(),
     );
 
-    prisma.companyMember.findMany.mockResolvedValue([
-      { companyId },
-    ]);
+    authorization.grants.mockResolvedValue([{ companyId }]);
 
     prisma.inventoryLocation.findMany.mockResolvedValue([
       makeSiteLocation(),
-      makeSiteLocation(otherLocationId, otherCompanyId),
     ]);
 
     authorization.assertPermission.mockImplementation(
@@ -169,7 +173,8 @@ describe('InventoryLocationsService - Authorization', () => {
       userId,
     );
 
-    expect(result).toEqual(makeSiteLocation());
+    expect(result).toMatchObject({ id: locationId, companyId, site: { id: siteId, projectId } });
+    expect(result.site).not.toHaveProperty('project');
 
     expect(
       authorization.assertPermission,
@@ -241,6 +246,7 @@ describe('InventoryLocationsService - Authorization', () => {
         projectId,
         siteId,
       },
+      prisma,
     );
   });
 
@@ -264,6 +270,7 @@ describe('InventoryLocationsService - Authorization', () => {
       {
         companyId,
       },
+      prisma,
     );
   });
 
@@ -279,17 +286,13 @@ describe('InventoryLocationsService - Authorization', () => {
       prisma.inventoryLocation.findMany,
     ).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: {
-          companyId: {
-            in: [companyId],
-          },
-        },
+        where: { OR: expect.arrayContaining([{ companyId, warehouseId: null, site: { id: undefined, project: { id: undefined, companyId } } }]) },
       }),
     );
   });
 
   it('returns no locations without active company membership', async () => {
-    prisma.companyMember.findMany.mockResolvedValue([]);
+    authorization.grants.mockResolvedValue([]);
 
     const result = await service.findAll(
       undefined,
@@ -347,6 +350,7 @@ describe('InventoryLocationsService - Authorization', () => {
         projectId,
         siteId,
       },
+      prisma,
     );
   });
 
@@ -366,30 +370,20 @@ describe('InventoryLocationsService - Authorization', () => {
     ).not.toHaveBeenCalled();
   });
 
-  it('allows deleting an authorized location', async () => {
-    prisma.inventoryLocation.delete.mockResolvedValue(
-      makeSiteLocation(),
-    );
+  it('deactivates a location through the legacy delete route and preserves the record', async () => {
+    prisma.inventoryLocation.update.mockResolvedValue({ ...makeSiteLocation(), isActive: false });
+    const result = await service.remove(locationId, userId);
+    expect(result.isActive).toBe(false);
+    expect(authorization.assertPermission).toHaveBeenCalledWith(userId, 'inventory_location.delete', { companyId, projectId, siteId }, prisma);
+    expect(prisma.inventoryLocation.update).toHaveBeenCalledWith({ where: { id: locationId }, data: { isActive: false } });
+    expect(prisma.inventoryLocation.delete).not.toHaveBeenCalled();
+  });
 
-    await service.remove(locationId, userId);
-
-    expect(
-      authorization.assertPermission,
-    ).toHaveBeenCalledWith(
-      userId,
-      'inventory_location.delete',
-      {
-        companyId,
-        projectId,
-        siteId,
-      },
-    );
-
-    expect(
-      prisma.inventoryLocation.delete,
-    ).toHaveBeenCalledWith({
-      where: { id: locationId },
-    });
+  it('rejects reactivation under an inactive site', async () => {
+    const location = makeSiteLocation();
+    prisma.inventoryLocation.findUnique.mockResolvedValue({ ...location, isActive: false, site: { ...location.site, status: 'INACTIVE' } });
+    await expect(service.update(locationId, { isActive: true }, userId)).rejects.toThrow('inactive');
+    expect(prisma.inventoryLocation.update).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid company relationship', async () => {

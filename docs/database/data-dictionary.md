@@ -64,6 +64,8 @@ Represents a physical construction site belonging to a Project.
 | projectId | UUID | FK -> Project.id |
 | name | VARCHAR(200) | NOT NULL |
 | address | TEXT | NULL |
+| latitude | DECIMAL(9,6) | NULL, WGS84 degrees from -90 to 90 |
+| longitude | DECIMAL(9,6) | NULL, WGS84 degrees from -180 to 180 |
 | status | ENUM | ACTIVE, INACTIVE |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
@@ -84,6 +86,8 @@ Represents a central or project-dedicated warehouse.
 | name | VARCHAR(200) | NOT NULL |
 | warehouseType | ENUM | CENTRAL, PROJECT |
 | address | TEXT | NULL |
+| latitude | DECIMAL(9,6) | NULL, WGS84 degrees from -90 to 90 |
+| longitude | DECIMAL(9,6) | NULL, WGS84 degrees from -180 to 180 |
 | isActive | BOOLEAN | DEFAULT true |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
@@ -133,7 +137,7 @@ Relationships:
 6. Cross-company transfers are outside the initial scope.
 7. Referential integrity and cross-table ownership rules must be enforced through database constraints and/or transaction-safe application logic.
 8. ENUM values and indexing strategies are preliminary.
-9. No database migrations are approved at this stage.
+9. The Site and Warehouse coordinate migration is approved. Each coordinate pair is either fully populated, within WGS84 bounds, or both values are NULL.
 
 ---
 
@@ -402,6 +406,9 @@ Constraints:
 - The unit must be compatible with the material's base unit.
 - Technical requirements must follow the material category's
   defined attributes and validation rules.
+- Version 1 uses `{ version, attributes, allowAlternatives?, description? }`.
+  A null value retains the exact-material default and catalog hard constraints.
+  An item accepts at most one condition per applicable attribute.
 - A request item may be fulfilled using multiple batches
   unless singleBatchOnly is true.
 - Total confirmed fulfillment cannot exceed requestedQuantity
@@ -429,6 +436,7 @@ Matching Engine for a material request item.
 | remainingQuantity | DECIMAL(18,3) | NOT NULL |
 | executedAt | TIMESTAMP | NOT NULL |
 | expiresAt | TIMESTAMP | NULL |
+| metadata | JSONB | NULL for legacy executions. Version 2 records mode, score weights, model and fallback evidence, demand context and timings. |
 
 Constraints:
 - requestedQuantity > 0.
@@ -439,7 +447,9 @@ Constraints:
   requestedQuantity - proposedCoveredQuantity.
 - Matching results are recommendations, not reservations.
 - A matching result must not modify inventory quantities.
-- A new matching execution creates a new result record.
+- A selected operational execution with remaining demand creates a new result
+  record. Version 2 results expire after 15 minutes. Comparisons and
+  already-covered outcomes do not write result records.
 
 Relationships:
 - Each MatchResult belongs to one MaterialRequestItem.
@@ -468,6 +478,11 @@ Constraints:
 - matchScore must be between 0 and 100.
 - rank must be greater than 0.
 - Hard constraints must be satisfied before ranking.
+- Version 2 operational rows reference the exact requested material. Eligible
+  unselected rows remain visible with zero proposed quantity. Existing active
+  or consumed single-batch commitments restrict which rows can be stored.
+- Advisory substitutions are returned separately in execution and comparison
+  responses. The matching engine does not store them as candidate rows.
 - Proposed quantities must respect single-batch
   restrictions and compatibility requirements.
 - Candidate availability must be revalidated before
@@ -479,6 +494,9 @@ Relationships:
 - Each MatchCandidate references one InventoryStock record.
 - Matching results may be consumed by Jana's
   Transfer vs. Purchase Optimization component.
+
+See [Intelligent Material Matching](../features/intelligent-material-matching.md)
+for matching and confirmation rules, AI evidence, and the consumer contract.
 
 ## 19. Reservation
 
@@ -709,16 +727,19 @@ Defines an approval workflow for a specific business operation.
 | companyId | UUID | NOT NULL, FK -> Company.id |
 | name | VARCHAR(200) | NOT NULL |
 | operationType | ENUM | TRANSFER, PROCUREMENT, STOCK_ADJUSTMENT, DAMAGE_DISPOSAL, PROJECT_REALLOCATION |
-| isActive | BOOLEAN | DEFAULT true |
+| isActive | BOOLEAN | DEFAULT false |
+| versionGroupId | UUID | NULL for legacy definitions |
+| version | INTEGER | DEFAULT 1, unique within a non-null version group |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
 
 Constraints:
 - Each workflow belongs to one Company.
-- A workflow must have at least one active step before activation.
+- A workflow must have at least one required step with contiguous ordering and valid active approval permissions before activation.
 - Workflows must apply only to authorized company operations.
 - Workflow changes must not modify existing approval instances.
-- Active workflow selection must be deterministic.
+- A partial unique index allows at most one active version per company and operation type.
+- Saving a definition creates a new version. Each version's name and steps remain immutable.
 
 Relationships:
 - One Company has many ApprovalWorkflows.
@@ -766,15 +787,19 @@ Represents an approval instance for a business operation.
 | currentStepOrder | INTEGER | NULL |
 | requestedAt | TIMESTAMP | NOT NULL |
 | completedAt | TIMESTAMP | NULL |
+| engineManaged | BOOLEAN | DEFAULT false for legacy requests |
+| executionStatus | ENUM | NULL for legacy requests. PENDING, EXECUTED, BLOCKED, ABANDONED |
+| executedAt | TIMESTAMP | NULL until successful execution |
+| failureReason | VARCHAR(1000) | NULL or a safe deterministic validation message |
+| resolutionReason | TEXT | NULL or terminal rejection/cancellation reason |
+| resolvedById | UUID | NULL or actor who resolved the request |
 | createdAt | TIMESTAMP | NOT NULL |
 | updatedAt | TIMESTAMP | NOT NULL |
 
 Integrity decision:
-- operationType + operationId is a polymorphic reference, not a native FK.
-- The service must validate existence, ownership, type, and current
-  operation revision in the same transaction before approval creation.
-- A typed operation-link table or explicit nullable foreign keys may
-  replace this reference in the physical Prisma design.
+- `operationType + operationId` is indexed for operation lookup and unique for engine-managed requests.
+- Stock adjustments additionally have a unique foreign key from the durable operation to the request.
+- A trusted domain service validates operation existence, ownership, type, and revision in the submission transaction.
 
 Constraints:
 - The operation must exist and belong to the same Company.
@@ -782,8 +807,7 @@ Constraints:
 - Requests must follow their configured approval steps.
 - Rejected requests cannot proceed to execution.
 - Only authorized users can approve or reject.
-- The requester cannot approve their own request
-  unless explicitly permitted by company policy.
+- Requesters cannot decide their own requests.
 - Approval history must remain immutable.
 - Approval transitions must be transaction-safe.
 
@@ -803,25 +827,23 @@ Records an approval or rejection made by an authorized user.
 | id | UUID | PK |
 | approvalRequestId | UUID | NOT NULL, FK -> ApprovalRequest.id |
 | approvalStepId | UUID | NOT NULL, FK -> ApprovalStep.id |
+| approvalStepInstanceId | UUID | NOT NULL, FK -> ApprovalStepInstance.id |
 | decidedById | UUID | NOT NULL, FK -> User.id |
 | decision | ENUM | APPROVED, REJECTED |
 | comment | TEXT | NULL |
 | decidedAt | TIMESTAMP | NOT NULL |
 
 Execution identity:
-- Decisions should reference the exact ApprovalStepInstance in the
-  physical model (not only the reusable ApprovalStep template).
-- Step permissions, approval thresholds and workflow version must be
-  snapshotted so later workflow edits do not change pending approvals.
+- Decisions reference the exact ApprovalStepInstance.
+- The immutable workflow version and step instance retain the submitted authority and threshold.
 
 Constraints:
 - The user must have the required permission.
 - A user cannot cast duplicate decisions for the
   same step and approval request.
-- UNIQUE(approvalRequestId, approvalStepId, decidedById).
+- UNIQUE(approvalStepInstanceId, decidedById).
 - Decisions must belong to the active workflow step.
-- Rejected decisions must follow the configured
-  rejection policy.
+- A rejection requires a reason and terminates the request.
 - Decisions are append-only audit records.
 - Approval counts must be calculated from valid decisions.
 
@@ -842,7 +864,10 @@ within a particular ApprovalRequest.
 | approvalStepId | UUID | NOT NULL, FK -> ApprovalStep.id |
 | stepOrder | INTEGER | NOT NULL |
 | requiredApprovals | INTEGER | NOT NULL |
-| status | ENUM | WAITING, ACTIVE, APPROVED, REJECTED, SKIPPED |
+| status | ENUM | WAITING, ACTIVE, APPROVED, REJECTED, SKIPPED, CANCELLED |
+| permissionCode | VARCHAR(150) | Submission-time authority code. NULL for legacy records |
+| resolutionReason | TEXT | NULL or explicit skip / termination reason |
+| resolvedById | UUID | NULL or actor who resolved the stage |
 | activatedAt | TIMESTAMP | NULL |
 | completedAt | TIMESTAMP | NULL |
 
@@ -855,6 +880,7 @@ Constraints:
 - A step becomes APPROVED only after receiving
   the required number of valid approvals.
 - Future steps remain WAITING until activated.
+- An authorized actor can explicitly skip an optional active step with a reason.
 - Step transitions must be transaction-safe.
 - Decisions must correspond to the correct
   ApprovalStepInstance.
@@ -864,89 +890,50 @@ Relationships:
 - Each ApprovalStepInstance references one ApprovalStep.
 - Each instance represents one step in an approval execution.
 
-## Approval Workflow Example
+## StockAdjustmentRequest
 
-Operation: Inter-project Material Transfer
+Holds a verified inventory adjustment while approval is pending. Successful execution links actual movements through `StockMovement.stockAdjustmentRequestId`. The linked ApprovalRequest stores execution status, timestamp, and any safe failure reason.
 
-Step 1:
-- Site Manager submits the transfer request.
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK and the managed request's operationId |
+| companyId, inventoryStockId, locationId, requestedById | UUID | Required foreign keys |
+| approvalRequestId | UUID | Required unique FK to ApprovalRequest.id |
+| kind | ENUM | DIRECT or RECONCILIATION |
+| inspectionId | UUID | FK to InventoryInspection.id. Required for reconciliation |
+| quantity | DECIMAL(18,3) | Required and positive for direct adjustments |
+| condition, subtract | VARCHAR(16), BOOLEAN | Required for direct adjustments. Condition is usable, quarantined, or damaged |
+| reason | TEXT | Required |
+| expectedRevision | BIGINT | Nonnegative inventory balance revision. Serialized as a string |
+| originalBalances, targetBalances | JSONB | Exact decimal strings by condition |
+| requestKey, requestFingerprint | UUID, VARCHAR(64) | Unique per actor and key. Fingerprint represents normalized input |
+| isOpen | BOOLEAN | Partial unique index allows one open reconciliation per inspection |
 
-Step 2:
-- Authorized Project Manager approves the release
-  of materials from the source project.
+Linked movements allow one row per adjusted condition. InventoryInspection records `reviewRequestKey` and `reviewFingerprint` for completed reconciliation retries. Approval submission and execution use Serializable transactions and atomic audits. Company/project closure resolves both durable stock adjustments and legacy movement-linked approvals. The workspace currently executes stock adjustments and reconciliations. Future operation adapters must validate all affected scopes and bind their durable operation before enabling enforcement. [Dynamic approval workflow](../features/dynamic-approval-workflow.md)
 
-Step 3:
-- Authorized destination Project Manager confirms
-  acceptance when company policy requires it.
+## Future integration guidance
 
-Step 4:
-- Inventory Manager verifies stock availability
-  and authorizes dispatch.
+### Inter-project material transfer example
 
-Step 5:
-- Transfer becomes eligible for execution after
-  all mandatory approvals are completed.
+1. A site manager submits the transfer request.
+2. An authorized project manager approves the release of materials from the source project.
+3. An authorized destination project manager confirms acceptance when company policy requires it.
+4. An inventory manager verifies stock availability and authorizes dispatch.
+5. The transfer becomes eligible for execution after the required approvals are complete. Dispatch is a separate domain action that revalidates stock availability.
 
-Important:
-- The number and order of approval steps are configurable.
-- Users may have multiple roles.
-- Authorization is determined by permissions and scope.
-- Approval does not automatically dispatch materials.
-- Stock availability must be revalidated before dispatch.
+The number and order of steps are configurable. Approvers may hold multiple roles, and eligibility depends on their permissions in the verified scopes. A future transfer adapter should verify both source and destination in the same transaction and explicitly model the handoff between approvers before enabling enforcement.
 
-## Design Notes — Part 4
+### Procurement approval
 
-1. ApprovalWorkflow defines reusable approval rules.
-
-2. ApprovalStep defines the configured sequence.
-
-3. ApprovalRequest represents a specific approval process.
-
-4. ApprovalStepInstance preserves the execution state
-   and required approval count for each request.
-
-5. ApprovalDecision records individual user decisions.
-
-6. Approval rules must support company-specific
-   configurations and scoped permissions.
-
-7. Approved operations may proceed only when all
-   mandatory steps are satisfied.
-
-8. Approval requests must preserve their original
-   workflow configuration, even if the workflow
-   is modified later.
-
-9. Approval requests and decisions require complete
-   audit logging.
-
-10. Cross-project transfers require the applicable
-    authorized approval process.
-
-11. Procurement approval integration belongs to
-    the shared API contract with Jana's module.
-
-12. Dynamic operationId references require explicit
-    application validation or a dedicated relational
-    linking strategy before implementation.
-
-13. The final schema must define workflow versioning,
-    rejection policies, and approval invalidation
-    after material changes to the underlying operation.
-
-14. ApprovalDecision may require a direct
-    ApprovalStepInstance reference to enforce
-    execution-specific consistency.
-
-15. This section is a logical design draft,
-    not an executable Prisma schema.
-
+Procurement approval belongs to the shared API contract with Jana's procurement module. The future adapter should verify company and project ownership from the purchasing record, link the pending operation to its approval request, and revalidate the purchasing rules before execution. [Future operation integrations](../features/dynamic-approval-workflow.md#future-operation-integrations)
 
 ---
 
 # Part 5 — Damage, Waste & QR/Barcode Traceability
 
 ## 27. DamageReport
+
+Feature #12 adds a case code, a durable request identity, optional confirmed receipt and inspection references, and condition-specific held quantity. Managed reports claim part of the authoritative InventoryStock condition balance. Historical reports keep null ownership when the physical condition was never recorded. DamageEvent and DamageReservationImpact preserve actor and quantity history. DamageEvidence and DamageEvidenceImage store authorization-scoped metadata and sanitized bytes. DamageAlertSettings stores per-company thresholds. [Damage & Waste Management](../features/damage-waste-management.md)
 
 Represents a report of damaged, defective, or potentially
 unusable construction materials.
@@ -984,6 +971,8 @@ Relationships:
 
 ## 28. DamageAssessment
 
+Assessments record permitted operations, clearance and restrictions including an approved alternative application. DamageDecisionRun stores comparison inputs and outputs linked to a specific assessment. Assessments are immutable after creation.
+
 Records the technical inspection and assessment
 of reported damaged materials.
 
@@ -1018,6 +1007,8 @@ Relationships:
   MaterialRecovery records.
 
 ## 29. MaterialRecovery
+
+Processing and Verified states precede completion. The operation stores separate proposed, approving, verifying and completing actors, verified quantity, completion notes in the case timeline, actual and estimated costs, currency and any restricted application.
 
 Records the approved recovery or alternative use
 of assessed material quantities.
@@ -1057,6 +1048,8 @@ Relationships:
 - One MaterialRecovery may be approved by one User.
 
 ## 30. WasteRecord
+
+New waste operations link their assessment and a unique DAMAGE_DISPOSAL approval request. The completing actor records the actual physical removal and evidence. Estimated costs and proceeds are stored separately from actual amounts.
 
 Records material recycling, disposal,
 or other approved waste handling activities.
@@ -1113,12 +1106,18 @@ to a traceable inventory entity.
 | status | ENUM | ACTIVE, REVOKED |
 | generatedAt | TIMESTAMP | NOT NULL |
 | revokedAt | TIMESTAMP | NULL |
+| issuedById | UUID | NULL, FK -> User.id |
+| revokedById | UUID | NULL, FK -> User.id |
+| revokeReason | VARCHAR(1000) | NULL |
+| replacesId | UUID | NULL, unique FK -> TraceabilityCode.id |
 
 Constraints:
 - UNIQUE(codeValue).
 - Exactly one of materialBatchId or inventoryStockId
   must be NOT NULL.
 - The referenced entity must belong to the same company.
+- At most one active code of each format per target.
+- The database enforces immutable identifier and target fields and requires a replacement to identify the same target and format as its revoked predecessor.
 - Codes must not contain passwords or sensitive credentials.
 - Codes must identify records rather than grant access.
 - A revoked code cannot authorize inventory actions.
@@ -1145,6 +1144,11 @@ Records a QR/barcode scanning event.
 | result | ENUM | SUCCESS, DENIED, INVALID |
 | scannedAt | TIMESTAMP | NOT NULL |
 | notes | TEXT | NULL |
+| source | VARCHAR(16) | NULL, CAMERA, IMAGE, MANUAL, WEDGE, LINK |
+| reasonCode | VARCHAR(50) | NULL |
+| operationId | UUID | NULL, validated Transfer.id |
+| requestKey | UUID | NULL, unique with scannedById |
+| fingerprint | VARCHAR(64) | NULL |
 
 Constraints:
 - Each scan must reference an existing traceability code.
@@ -1162,6 +1166,8 @@ Relationships:
 - Each ScanEvent references one TraceabilityCode.
 - Each ScanEvent is performed by one User.
 - A ScanEvent may reference one InventoryLocation.
+
+`TraceabilityAttempt` separately records unresolved and malformed scans with actor, timestamp, result reason, input source, scan type and request identity. It stores no submitted text. Company linkage is optional and is set only when the scanner has unambiguous company-wide scan scope. [QR & Barcode Traceability](../features/qr-barcode-traceability.md)
 
 ## 33. InventoryInspection
 
@@ -2586,3 +2592,16 @@ implemented in Prisma or PostgreSQL.
 
 The Data Dictionary is a design reference, not an executable database schema.
 Do not run production migrations from this document alone.
+
+## Smart inventory additions
+
+| Model | Added fields and behavior |
+| --- | --- |
+| `InventoryStockThreshold` | Material and inventory location composite key, positive `Decimal(18,3)` minimum, and update timestamp. A threshold can precede the first stock record. |
+| `MaterialBatch` | Nullable `ownerCompanyId` for legacy compatibility and `isActive`. Company-owned batches have unique normalized codes per material. Creation audit, supplier and stock locations continue to establish legacy ownership. |
+| `InventoryStock` | Internal bigint `balanceRevision`. A database trigger advances it whenever any condition balance changes, including updates through existing workflows. |
+| `StockMovement` | `requestKey` and `requestFingerprint` support durable retries per actor. `reason` and `condition` provide adjustment context. Location and timestamp indexes support scoped history. |
+| `InventoryInspection` | Internal `stockRevision`, condition-level recorded and observed snapshots as decimal strings, reviewer, review timestamp and resolution. Existing inspection status tracks closure readiness. Legacy aggregate quantities remain available. |
+| `AttributeDefinition` | `enumOptions` lists allowed strings for an enumerated value. An empty array preserves legacy enum entries. |
+
+See [Smart multi-site inventory](../features/smart-inventory.md) for balance definitions, roles, and test setup.

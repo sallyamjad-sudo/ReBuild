@@ -4,12 +4,16 @@
 # Environment variables
 **/.env
 **/.env.*
+**/.envrc
 !**/.env.example
 
 # Build outputs
 **/dist/
 **/build/
 **/*.tsbuildinfo
+.qa-artifacts/
+apps/backend/.qa-upgrade-migrations/
+apps/backend/.qa-upgrade.config.ts
 
 # Generated Prisma AI skills
 **/.agents/skills/
@@ -18,6 +22,19 @@
 
 # Generated Prisma client
 /apps/backend/src/generated/
+
+# Local AI artifacts
+**/.matching-model-cache/
+**/.npm-matching-cache/
+**/.cache/huggingface/
+*.onnx
+*.onnx_data
+*.onnx.data
+*.safetensors
+*.gguf
+*.download
+*.tmp
+*.log
 
 # Local editor settings
 /apps/backend/.windsurf/

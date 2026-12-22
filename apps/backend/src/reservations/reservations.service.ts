@@ -1,3 +1,9 @@
+import { linkedDemand, purchasedCoverage } from '../project-fulfillment/commitment-balance.js';
+import { inventoryLocationScope, locationScopeRelations } from '../inventory-locations/inventory-location-scope.js';
+import { isExpired } from '../inventory/inventory-quantities.js';
+import { assertLocationAcceptsActivity, assertProjectOperation, assertProjectOperations, ownerProjectId, databaseCode } from '../projects/project-policy.js';
+import { openTransferStatuses } from '../transfer-logistics/logistics-tracking.js';
+import { compileRequirements, matchingMaterial } from '../material-matching/technical-requirements.js';
 
 import {
   BadRequestException,
@@ -13,7 +19,6 @@ import { Prisma } from '../generated/prisma/client.js';
 
 import {
   AuthorizationService,
-  type PermissionScope,
 } from '../auth/authorization.service.js';
 
 type CreateReservationDto = {
@@ -28,30 +33,16 @@ type CloseReservationDto = {
   status?: 'RELEASED' | 'CANCELLED';
 };
 
-type ReservationLocation = {
-  companyId: string;
-  siteId: string | null;
-  warehouseId: string | null;
-  site: {
-    projectId: string;
-    project: {
-      companyId: string;
-    };
-  } | null;
-  warehouse: {
-    companyId: string;
-  } | null;
-};
-
 type ReservationAccess = {
   requestItem: {
     request: {
       companyId: string;
       projectId: string;
+      siteId: string;
     };
   };
   inventoryStock: {
-    location: ReservationLocation;
+    location: Parameters<typeof inventoryLocationScope>[0];
   };
 };
 
@@ -64,14 +55,7 @@ const reservationRelations = {
   inventoryStock: {
     include: {
       location: {
-        include: {
-          site: {
-            include: {
-              project: true,
-            },
-          },
-          warehouse: true,
-        },
+        include: locationScopeRelations,
       },
     },
   },
@@ -111,7 +95,7 @@ export class ReservationsService {
   }
 
   private parseQuantity(value: unknown): Prisma.Decimal {
-    const text = String(value ?? '');
+    const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 
     if (!/^\d{1,15}(\.\d{1,3})?$/.test(text)) {
       throw new BadRequestException(
@@ -160,50 +144,11 @@ export class ReservationsService {
     return expiry;
   }
 
-  private getLocationScope(
-    location: ReservationLocation,
-  ): PermissionScope {
-    if (location.siteId && location.site) {
-      if (
-        location.site.project.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid inventory location company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-        projectId: location.site.projectId,
-        siteId: location.siteId,
-      };
-    }
-
-    if (location.warehouseId && location.warehouse) {
-      if (
-        location.warehouse.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid warehouse company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-      };
-    }
-
-    throw new ForbiddenException(
-      'Inventory location has no valid scope',
-    );
-  }
-
   private async authorizeAccess(
     userId: string,
     permissionCode: string,
     reservation: ReservationAccess,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
     const request = reservation.requestItem.request;
     const stockLocation =
@@ -222,14 +167,17 @@ export class ReservationsService {
       {
         companyId: request.companyId,
         projectId: request.projectId,
+        siteId: request.siteId,
       },
+      ...(tx ? [tx] as const : []),
     );
 
     // The stock location must also be authorized.
     await this.authorization.assertPermission(
       userId,
       permissionCode,
-      this.getLocationScope(stockLocation),
+      inventoryLocationScope(stockLocation),
+      ...(tx ? [tx] as const : []),
     );
   }
 
@@ -244,10 +192,7 @@ export class ReservationsService {
         });
       } catch (error: unknown) {
         if (
-          error !== null &&
-          typeof error === 'object' &&
-          'code' in error &&
-          error.code === 'P2034'
+          databaseCode(error, 'P2034')
         ) {
           if (attempt < 2) continue;
 
@@ -303,8 +248,8 @@ export class ReservationsService {
         tx.materialRequestItem.findUnique({
           where: { id: requestItemId },
           include: {
-            request: true,
-            material: true,
+            request: true, materialDemands: linkedDemand,
+            material: { include: matchingMaterial },
           },
         }),
 
@@ -312,18 +257,12 @@ export class ReservationsService {
           where: { id: inventoryStockId },
           include: {
             location: {
-              include: {
-                site: {
-                  include: {
-                    project: true,
-                  },
-                },
-                warehouse: true,
-              },
+              include: locationScopeRelations,
             },
             batch: {
               include: {
                 material: true,
+                supplier: { select: { companyId: true, status: true } },
               },
             },
           },
@@ -360,6 +299,7 @@ export class ReservationsService {
           requestItem: item,
           inventoryStock: stock,
         },
+        tx,
       );
 
       if (
@@ -380,6 +320,11 @@ export class ReservationsService {
         );
       }
 
+      if (stock.batch.isActive === false || isExpired(stock.batch.expiresAt))
+        throw new ConflictException('Expired or inactive batches cannot be reserved');
+      if (stock.batch.ownerCompanyId && stock.batch.ownerCompanyId !== stock.location.companyId)
+        throw new ConflictException('Batch is unavailable for this location');
+
       if (
         item.materialId !== stock.batch.materialId
       ) {
@@ -393,7 +338,13 @@ export class ReservationsService {
           'Request unit must match the material base unit',
         );
       }
+      if (!item.material.category.isActive ||
+          !compileRequirements(item.technicalRequirements, item.material).evaluate(item.material).compatible)
+        throw new BadRequestException('The reserved material fails mandatory specifications');
 
+      if (stock.batch.supplier && (stock.batch.supplier.companyId !== item.request.companyId || stock.batch.supplier.status !== 'ACTIVE')) {
+        throw new BadRequestException('The batch supplier is unavailable for this company');
+      }
       if (!stock.location.isActive) {
         throw new BadRequestException(
           'Inventory location is inactive',
@@ -415,12 +366,19 @@ export class ReservationsService {
         );
       }
 
+      const site = await tx.site.findFirst({ where: { id: item.request.siteId, projectId: project.id, status: 'ACTIVE' }, select: { id: true } });
+      if (!site) throw new ConflictException('Request site is invalid or inactive');
+      assertProjectOperation(project, 'initiate');
+      assertLocationAcceptsActivity(stock.location);
+      const sourceProject = ownerProjectId(stock.location);
+      if (sourceProject && sourceProject !== item.request.projectId) await assertProjectOperations(tx, [sourceProject], 'initiate');
+
       const existingForItem =
         await tx.reservation.findMany({
           where: {
             requestItemId,
             status: {
-              in: ['ACTIVE', 'CONSUMED'],
+              in: ['ACTIVE', 'IN_TRANSIT', 'CONSUMED'],
             },
           },
           include: {
@@ -436,7 +394,7 @@ export class ReservationsService {
         );
 
       if (
-        alreadyRequested
+        alreadyRequested.plus(purchasedCoverage(item))
           .plus(quantity)
           .gt(item.requestedQuantity)
       ) {
@@ -592,6 +550,7 @@ export class ReservationsService {
       'ACTIVE',
       'RELEASED',
       'CONSUMED',
+      'IN_TRANSIT',
       'EXPIRED',
       'CANCELLED',
     ] as const;
@@ -656,12 +615,12 @@ export class ReservationsService {
         // Keep the original response relations,
         // but remove internal authorization joins.
         const {
-          request,
+          request: _request,
           ...requestItemData
         } = reservation.requestItem;
 
         const {
-          location,
+          location: _location,
           ...inventoryStockData
         } = reservation.inventoryStock;
 
@@ -709,12 +668,12 @@ export class ReservationsService {
     );
 
     const {
-      request,
+      request: _request,
       ...requestItemData
     } = reservation.requestItem;
 
     const {
-      location,
+      location: _location,
       ...inventoryStockData
     } = reservation.inventoryStock;
 
@@ -761,7 +720,19 @@ export class ReservationsService {
         authenticatedUserId,
         'reservation.close',
         reservation,
+        tx,
       );
+
+      await assertProjectOperations(tx, [
+        reservation.requestItem.request.projectId, ownerProjectId(reservation.inventoryStock.location),
+      ], 'settle');
+
+      const shipment = await tx.transferItem.findFirst({
+        where: { reservationId, transfer: { status: { in: [...openTransferStatuses] } } },
+        select: { id: true },
+      });
+      if (shipment)
+        throw new ConflictException('Settle the open transfer before closing this reservation');
 
       const result = await tx.reservation.updateMany({
         where: {

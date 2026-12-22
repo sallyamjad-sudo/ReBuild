@@ -1,3 +1,4 @@
+import { ProjectsModule } from '../projects/projects.module.js';
 
 import { Module } from '@nestjs/common';
 
@@ -6,7 +7,7 @@ import { InventoryLocationsService } from './inventory-locations.service.js';
 import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, ProjectsModule],
   controllers: [InventoryLocationsController],
   providers: [InventoryLocationsService],
 })

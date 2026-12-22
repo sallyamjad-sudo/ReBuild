@@ -1,232 +1,390 @@
-
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '../generated/prisma/client.js';
+import { AuthorizationService } from '../auth/authorization.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { auditProject } from '../projects/project-audit.js';
+import {
+  dateRange,
+  fields,
+  optionalDate,
+  requiredText,
+  uuid,
+} from '../projects/project-input.js';
+import { databaseCode, serializable } from '../projects/project-policy.js';
+import { todayUtc } from '../inventory/inventory-quantities.js';
+import { batchCreatedAction } from './material-batch-scope.js';
 
-type CreateBatchDto = {
-  materialId?: string;
-  batchCode?: string;
-  supplierId?: string;
-  receivedAt?: string;
-  manufacturedAt?: string;
-  expiresAt?: string;
-};
+const dates = ['receivedAt', 'manufacturedAt', 'expiresAt'] as const;
+const batchCatalogRelations = {
+  material: {
+    include: {
+      category: {
+        select: { id: true, name: true, code: true, isActive: true },
+      },
+    },
+  },
+  supplier: { select: { id: true, name: true } },
+} satisfies Prisma.MaterialBatchInclude;
 
-type UpdateBatchDto = {
-  batchCode?: string;
-  receivedAt?: string | null;
-  manufacturedAt?: string | null;
-  expiresAt?: string | null;
-};
+function batchDateFields(body: Record<string, unknown>) {
+  let receivedAt: Date | null | undefined;
+  if (body.receivedAt == null) receivedAt = body.receivedAt;
+  else if (
+    typeof body.receivedAt === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(
+      body.receivedAt,
+    ) &&
+    Number.isFinite(Date.parse(body.receivedAt))
+  ) {
+    optionalDate(body.receivedAt.slice(0, 10), 'receivedAt date');
+    receivedAt = new Date(body.receivedAt);
+  } else receivedAt = optionalDate(body.receivedAt, 'receivedAt');
+  return {
+    receivedAt,
+    manufacturedAt: optionalDate(body.manufacturedAt, 'manufacturedAt'),
+    expiresAt: optionalDate(body.expiresAt, 'expiresAt'),
+  };
+}
+
+function validateDates(values: {
+  manufacturedAt?: Date | null;
+  receivedAt?: Date | null;
+  expiresAt?: Date | null;
+}) {
+  const received = values.receivedAt && todayUtc(values.receivedAt);
+  dateRange(values.manufacturedAt, received);
+  dateRange(values.manufacturedAt, values.expiresAt);
+  dateRange(received, values.expiresAt);
+}
 
 @Injectable()
 export class MaterialBatchesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auth: AuthorizationService,
+  ) {}
 
-  private requiredText(value: unknown, field: string, max: number): string {
-    if (
-      typeof value !== 'string' ||
-      !value.trim() ||
-      value.trim().length > max
-    ) {
-      throw new BadRequestException(`Invalid ${field}`);
-    }
-    return value.trim();
-  }
-
-  private parseDate(value: unknown, field: string): Date | undefined {
-    if (value === undefined || value === null) return undefined;
-
-    if (typeof value !== 'string') {
-      throw new BadRequestException(`Invalid ${field}`);
-    }
-
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      throw new BadRequestException(`Invalid ${field}`);
-    }
-
-    return date;
-  }
-
-  private async ensureMaterial(id: string) {
-    const material = await this.prisma.material.findUnique({
-      where: { id },
-    });
-
-    if (!material) {
-      throw new NotFoundException('Material not found');
-    }
-  }
-
-  async create(data: CreateBatchDto) {
-    if (!data || typeof data.materialId !== 'string') {
-      throw new BadRequestException('materialId is required');
-    }
-
-    await this.ensureMaterial(data.materialId);
-
-    const batchCode = this.requiredText(data.batchCode, 'batchCode', 100);
-
-    if (data.supplierId !== undefined) {
-      if (typeof data.supplierId !== 'string') {
-        throw new BadRequestException('Invalid supplierId');
-      }
-
-      const supplier = await this.prisma.supplier.findUnique({
-        where: { id: data.supplierId },
-      });
-
-      if (!supplier) {
-        throw new NotFoundException('Supplier not found');
-      }
-    }
-
-    const manufacturedAt = this.parseDate(
-      data.manufacturedAt,
-      'manufacturedAt',
+  async create(actor: string, input: unknown) {
+    const body = fields(
+      input,
+      ['companyId', 'materialId', 'supplierId', 'batchCode', ...dates],
+      true,
     );
-    const expiresAt = this.parseDate(data.expiresAt, 'expiresAt');
-
-    if (manufacturedAt && expiresAt && expiresAt < manufacturedAt) {
-      throw new BadRequestException(
-        'expiresAt cannot precede manufacturedAt',
+    const materialId = uuid(body.materialId, 'materialId');
+    const supplierId =
+      body.supplierId == null ? undefined : uuid(body.supplierId, 'supplierId');
+    const requestedCompany =
+      body.companyId === undefined
+        ? undefined
+        : uuid(body.companyId, 'companyId');
+    const batchCode = requiredText(body.batchCode, 'batchCode', 100);
+    const values = batchDateFields(body);
+    validateDates(values);
+    return this.write(async (tx) => {
+      const allowed = await this.companies(
+        tx,
+        actor,
+        'material_batches.create',
       );
-    }
-
-    try {
-      return await this.prisma.materialBatch.create({
+      if (
+        !allowed.length ||
+        (requestedCompany && !allowed.includes(requestedCompany))
+      )
+        throw new ForbiddenException();
+      const supplier = supplierId
+        ? await tx.supplier.findFirst({
+            where: {
+              id: supplierId,
+              companyId: requestedCompany ?? { in: allowed },
+              status: 'ACTIVE',
+            },
+            select: { companyId: true },
+          })
+        : null;
+      if (supplierId && !supplier)
+        throw new NotFoundException('Available supplier not found');
+      const companyId =
+        supplier?.companyId ??
+        requestedCompany ??
+        (allowed.length === 1 ? allowed[0] : undefined);
+      if (!companyId)
+        throw new BadRequestException('Choose a company for the batch');
+      if (
+        !(await tx.material.findFirst({
+          where: {
+            id: materialId,
+            isActive: true,
+            category: { isActive: true },
+          },
+          select: { id: true },
+        }))
+      ) {
+        throw new NotFoundException('Active material not found');
+      }
+      await this.assertUnique(tx, companyId, materialId, batchCode);
+      const after = await tx.materialBatch.create({
         data: {
-          materialId: data.materialId,
+          ownerCompanyId: companyId,
+          materialId,
+          supplierId,
           batchCode,
-          supplierId: data.supplierId,
-          receivedAt: this.parseDate(data.receivedAt, 'receivedAt'),
-          manufacturedAt,
-          expiresAt,
+          ...values,
         },
       });
-    } catch (error: unknown) {
-      this.handleDatabaseError(error);
-    }
-  }
-
-  async findAll(materialId?: string) {
-    return this.prisma.materialBatch.findMany({
-      where: materialId ? { materialId } : undefined,
-      include: { material: true },
-      orderBy: { createdAt: 'desc' },
+      await auditProject(tx, {
+        companyId,
+        actorUserId: actor,
+        entityId: after.id,
+        entityType: 'MaterialBatch',
+        action: batchCreatedAction,
+        after,
+      });
+      return after;
     });
   }
 
-  async findOne(id: string) {
-    const batch = await this.prisma.materialBatch.findUnique({
-      where: { id },
-      include: { material: true },
+  async findAll(actor: string, materialId?: string, companyId?: string) {
+    const company =
+      companyId === undefined ? undefined : uuid(companyId, 'companyId');
+    return serializable(this.prisma, async (tx) => {
+      const scope = await this.readScope(tx, actor, company);
+      if (!scope) return [];
+      return tx.materialBatch.findMany({
+        where: {
+          materialId:
+            materialId === undefined
+              ? undefined
+              : uuid(materialId, 'materialId'),
+          AND: [scope],
+        },
+        include: batchCatalogRelations,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
     });
-
-    if (!batch) {
-      throw new NotFoundException('Material batch not found');
-    }
-
-    return batch;
   }
 
-  async update(id: string, data: UpdateBatchDto) {
-    const existing = await this.findOne(id);
+  async findOne(actor: string, id: string) {
+    return serializable(this.prisma, async (tx) => {
+      const scope = await this.readScope(tx, actor);
+      const batch =
+        scope &&
+        (await tx.materialBatch.findFirst({
+          where: { id, AND: [scope] },
+          include: batchCatalogRelations,
+        }));
+      if (!batch) throw new NotFoundException('Material batch not found');
+      return batch;
+    });
+  }
 
-    if (!data || Object.keys(data).length === 0) {
-      throw new BadRequestException('No fields provided');
-    }
-
+  async update(actor: string, id: string, input: unknown) {
+    const body = fields(input, ['batchCode', 'isActive', ...dates], true);
+    const isActive = body.isActive;
+    if (isActive !== undefined && typeof isActive !== 'boolean')
+      throw new BadRequestException('isActive must be boolean');
     const batchCode =
-      data.batchCode === undefined
+      body.batchCode === undefined
         ? undefined
-        : this.requiredText(data.batchCode, 'batchCode', 100);
-
-    const receivedAt =
-      data.receivedAt === null
-        ? null
-        : this.parseDate(data.receivedAt, 'receivedAt');
-
-    const manufacturedAt =
-      data.manufacturedAt === null
-        ? null
-        : this.parseDate(data.manufacturedAt, 'manufacturedAt');
-
-    const expiresAt =
-      data.expiresAt === null
-        ? null
-        : this.parseDate(data.expiresAt, 'expiresAt');
-
-    const finalManufacturedAt =
-      manufacturedAt === undefined
-        ? existing.manufacturedAt
-        : manufacturedAt;
-
-    const finalExpiresAt =
-      expiresAt === undefined ? existing.expiresAt : expiresAt;
-
-    if (
-      finalManufacturedAt &&
-      finalExpiresAt &&
-      finalExpiresAt < finalManufacturedAt
-    ) {
-      throw new BadRequestException(
-        'expiresAt cannot precede manufacturedAt',
+        : requiredText(body.batchCode, 'batchCode', 100);
+    const values = batchDateFields(body);
+    return this.write(async (tx) => {
+      const allowed = await this.companies(
+        tx,
+        actor,
+        'material_batches.update',
       );
-    }
-
-    const updateData = {
-      batchCode,
-      receivedAt,
-      manufacturedAt,
-      expiresAt,
-    };
-
-    if (Object.values(updateData).every((value) => value === undefined)) {
-      throw new BadRequestException('No valid fields provided');
-    }
-
-    try {
-      return await this.prisma.materialBatch.update({
+      if (!allowed.length) throw new ForbiddenException();
+      const batch = await tx.materialBatch.findUnique({
         where: { id },
-        data: updateData,
+        include: {
+          supplier: { select: { companyId: true } },
+          inventoryStocks: {
+            select: { location: { select: { companyId: true } } },
+          },
+        },
       });
-    } catch (error: unknown) {
-      this.handleDatabaseError(error);
-    }
+      if (!batch) throw new NotFoundException('Material batch not found');
+      const origin = await tx.auditLog.findFirst({
+        where: {
+          entityId: id,
+          entityType: 'MaterialBatch',
+          action: batchCreatedAction,
+        },
+        select: { companyId: true },
+      });
+      const owners = [
+        ...new Set([
+          ...batch.inventoryStocks.map(({ location }) => location.companyId),
+          ...[
+            batch.ownerCompanyId,
+            batch.supplier?.companyId,
+            origin?.companyId,
+          ].filter((company): company is string => !!company),
+        ]),
+      ];
+      if (
+        owners.length !== 1 ||
+        owners.some((company) => !allowed.includes(company))
+      )
+        throw new ForbiddenException();
+      const changedDate = dates.some((name) => values[name] !== undefined);
+      if (changedDate)
+        validateDates({
+          manufacturedAt:
+            values.manufacturedAt === undefined
+              ? batch.manufacturedAt
+              : values.manufacturedAt,
+          receivedAt:
+            values.receivedAt === undefined
+              ? batch.receivedAt
+              : values.receivedAt,
+          expiresAt:
+            values.expiresAt === undefined ? batch.expiresAt : values.expiresAt,
+        });
+      if (batchCode !== undefined)
+        await this.assertUnique(tx, owners[0], batch.materialId, batchCode, id);
+      const after = await tx.materialBatch.update({
+        where: { id },
+        data: { batchCode, isActive, ...values },
+      });
+      await auditProject(tx, {
+        companyId: origin?.companyId ?? owners[0],
+        actorUserId: actor,
+        entityId: id,
+        entityType: 'MaterialBatch',
+        action: 'MATERIAL_BATCH_UPDATED',
+        before: batch,
+        after,
+      });
+      return after;
+    });
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
-
-    try {
-      return await this.prisma.materialBatch.delete({
-        where: { id },
+  async suppliers(actor: string, requestedCompany: string) {
+    const companyId = uuid(requestedCompany, 'companyId');
+    return serializable(this.prisma, async (tx) => {
+      if (
+        !(await this.companies(tx, actor, 'material_batches.create')).includes(
+          companyId,
+        )
+      )
+        throw new ForbiddenException();
+      return tx.supplier.findMany({
+        where: { companyId, status: 'ACTIVE' },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
       });
-    } catch (error: unknown) {
-      this.handleDatabaseError(error);
-    }
+    });
   }
 
-  private handleDatabaseError(error: unknown): never {
-    if (typeof error === 'object' && error !== null && 'code' in error) {
-      if (error.code === 'P2002') {
-        throw new ConflictException('Batch code already exists');
-      }
-      if (error.code === 'P2003') {
+  private async write<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
+    try {
+      return await serializable(this.prisma, work);
+    } catch (error) {
+      if (databaseCode(error, 'P2002'))
         throw new ConflictException(
-          'Cannot delete or modify a batch with related records',
+          'Batch code already exists for this material and company',
         );
-      }
-      if (error.code === 'P2025') {
-        throw new NotFoundException('Material batch not found');
-      }
+      throw error;
     }
-    throw error;
+  }
+
+  private async assertUnique(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    materialId: string,
+    batchCode: string,
+    excluded?: string,
+  ) {
+    const ownership = await this.ownership(tx, [companyId]);
+    const duplicate = await tx.materialBatch.findFirst({
+      where: {
+        AND: [ownership],
+        id: excluded ? { not: excluded } : undefined,
+        materialId,
+        batchCode: { equals: batchCode, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (duplicate)
+      throw new ConflictException(
+        'Batch code already exists for this material and company',
+      );
+  }
+
+  private async readScope(
+    tx: Prisma.TransactionClient,
+    actor: string,
+    selectedCompany?: string,
+  ): Promise<Prisma.MaterialBatchWhereInput | null> {
+    const companies = (
+      await this.companies(tx, actor, 'material_batches.read')
+    ).filter((company) => !selectedCompany || selectedCompany === company);
+    if (!companies.length) return null;
+    return this.ownership(tx, companies);
+  }
+
+  private async ownership(
+    tx: Prisma.TransactionClient,
+    companies: string[],
+  ): Promise<Prisma.MaterialBatchWhereInput> {
+    const companyId = { in: companies };
+    const origins = await tx.auditLog.findMany({
+      where: {
+        companyId,
+        entityType: 'MaterialBatch',
+        action: batchCreatedAction,
+        entityId: { not: null },
+      },
+      select: { entityId: true },
+    });
+    return {
+      AND: [
+        { OR: [{ supplierId: null }, { supplier: { companyId } }] },
+        {
+          inventoryStocks: {
+            none: { location: { companyId: { notIn: companies } } },
+          },
+        },
+      ],
+      OR: [
+        { ownerCompanyId: companyId },
+        {
+          ownerCompanyId: null,
+          OR: [
+            { supplier: { companyId } },
+            { inventoryStocks: { some: { location: { companyId } } } },
+            {
+              id: {
+                in: origins.flatMap(({ entityId }) =>
+                  entityId ? [entityId] : [],
+                ),
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  private async companies(
+    tx: Prisma.TransactionClient,
+    actor: string,
+    code: string,
+  ) {
+    const grants = await this.auth.grants(actor, [code], tx);
+    return [
+      ...new Set(
+        grants
+          .filter(({ projectId }) => !projectId)
+          .map(({ companyId }) => companyId),
+      ),
+    ];
   }
 }

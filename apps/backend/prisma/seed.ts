@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { approvalCodes } from '../src/approvals/approval-permissions.js';
+import { damagePermissions } from '../src/damage-waste/damage-rules.js';
+import { tracePermissions } from '../src/traceability/traceability-policy.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -17,6 +20,78 @@ const prisma = new PrismaClient({
 });
 
 const permissions = [
+  ...Object.values(tracePermissions).map(code => ({
+    code, resource: 'traceability', action: code.slice('traceability.'.length),
+    description: `Traceability permission: ${code}`,
+  })),
+  ...Object.values(damagePermissions).map(code => ({
+    code, resource: 'damage', action: code.slice('damage.'.length),
+    description: `Damage & Waste permission: ${code}`,
+  })),
+  { code: 'transfer.drive', resource: 'transfer', action: 'drive', description: 'Operate assigned shipments' },
+  { code: 'transfer.receive', resource: 'transfer', action: 'receive', description: 'Verify and receive deliveries at authorized sites' },
+  { code: 'transfer.demo', resource: 'transfer', action: 'demo', description: 'Run approved logistics simulations' },
+  ...approvalCodes.map((code) => ({
+    code,
+    resource: 'approval',
+    action: code.slice('approval.'.length),
+    description: `Approval workspace permission: ${code}`,
+  })),
+  { code: 'inventory.adjust', resource: 'inventory', action: 'adjust', description: 'Adjust inventory condition balances' },
+  { code: 'inventory.threshold.manage', resource: 'inventory', action: 'threshold.manage', description: 'Configure stock thresholds within authorized locations' },
+  { code: 'inventory.inspection.read', resource: 'inventory', action: 'inspection.read', description: 'Read physical inventory counts' },
+  { code: 'inventory.inspection.count', resource: 'inventory', action: 'inspection.count', description: 'Record physical inventory counts' },
+  { code: 'inventory.inspection.review', resource: 'inventory', action: 'inspection.review', description: 'Resolve physical inventory counts' },
+  { code: 'inventory.catalog.manage', resource: 'inventory', action: 'catalog.manage', description: 'Manage the shared material catalog as a deployment-designated administrator' },
+  { code: 'material_batches.read', resource: 'material_batches', action: 'read', description: 'View company material batches' },
+  { code: 'material_batches.create', resource: 'material_batches', action: 'create', description: 'Register a company material batch' },
+  { code: 'material_batches.update', resource: 'material_batches', action: 'update', description: 'Update authorized batch metadata' },
+  { code: 'companies.read', resource: 'companies', action: 'read', description: 'View authorized companies' },
+  { code: 'companies.update', resource: 'companies', action: 'update', description: 'Edit an authorized company' },
+  { code: 'companies.status.manage', resource: 'companies', action: 'status.manage', description: 'Suspend an authorized company' },
+  { code: 'projects.read', resource: 'projects', action: 'read', description: 'View authorized projects' },
+  { code: 'projects.create', resource: 'projects', action: 'create', description: 'Create projects within a company' },
+  { code: 'projects.update', resource: 'projects', action: 'update', description: 'Edit project information' },
+  { code: 'projects.transition', resource: 'projects', action: 'transition', description: 'Change project lifecycle status' },
+  { code: 'projects.archive', resource: 'projects', action: 'archive', description: 'Archive closed projects' },
+  { code: 'projects.activity.read', resource: 'projects', action: 'activity.read', description: 'View project audit history' },
+  { code: 'projects.closure.read', resource: 'projects', action: 'closure.read', description: 'Inspect project closure obligations' },
+  { code: 'projects.sites.read', resource: 'projects', action: 'sites.read', description: 'View authorized sites' },
+  { code: 'projects.sites.manage', resource: 'projects', action: 'sites.manage', description: 'Manage authorized sites' },
+  { code: 'projects.warehouses.read', resource: 'projects', action: 'warehouses.read', description: 'View authorized warehouses' },
+  { code: 'projects.warehouses.manage', resource: 'projects', action: 'warehouses.manage', description: 'Manage authorized warehouses' },
+  { code: 'projects.team.read', resource: 'projects', action: 'team.read', description: 'View scoped project assignments' },
+  { code: 'projects.team.manage', resource: 'projects', action: 'team.manage', description: 'Manage permitted team assignments' },
+  { code: 'material_requests.cancel', resource: 'material_requests', action: 'cancel', description: 'Cancel an open request after settlement' },
+  { code: 'boq.read', resource: 'boq', action: 'read', description: 'read boq records' },
+  { code: 'boq.write', resource: 'boq', action: 'write', description: 'write boq records' },
+  { code: 'boq.approve', resource: 'boq', action: 'approve', description: 'approve boq records' },
+  { code: 'procurement.read', resource: 'procurement', action: 'read', description: 'read procurement records' },
+  { code: 'procurement.write', resource: 'procurement', action: 'write', description: 'write procurement records' },
+  { code: 'procurement.approve', resource: 'procurement', action: 'approve', description: 'approve procurement records' },
+  { code: 'procurement.order', resource: 'procurement', action: 'order', description: 'order procurement records' },
+  { code: 'procurement.receive', resource: 'procurement', action: 'receive', description: 'Post verified purchase receipts' },
+  { code: 'procurement.issue', resource: 'procurement', action: 'issue', description: 'issue procurement records' },
+  { code: 'documents.read', resource: 'documents', action: 'read', description: 'read documents records' },
+  { code: 'documents.write', resource: 'documents', action: 'write', description: 'write documents records' },
+  { code: 'predictive-analytics.read', resource: 'predictive-analytics', action: 'read', description: 'Read project forecasts and anomalies' },
+  { code: 'analytics.read', resource: 'analytics', action: 'read', description: 'Read project analytics' },
+  { code: 'supplier-intelligence.read', resource: 'supplier-intelligence', action: 'read', description: 'Read scoped supplier intelligence' },
+  { code: 'optimization.read', resource: 'optimization', action: 'read', description: 'Read transfer and purchase recommendations' },
+  { code: 'optimization.run', resource: 'optimization', action: 'run', description: 'Generate transfer and purchase recommendations' },
+  // Surplus, Shortage & Demand permissions
+  {
+    code: 'surplus_shortage.read',
+    resource: 'surplus_shortage',
+    action: 'read',
+    description: 'View surplus and shortage assessments',
+  },
+  {
+    code: 'surplus_shortage.create',
+    resource: 'surplus_shortage',
+    action: 'create',
+    description: 'Create surplus and shortage assessments',
+  },
   // Material Requests permissions
   {
     code: 'material_requests.read',

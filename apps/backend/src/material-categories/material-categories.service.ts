@@ -1,150 +1,260 @@
-
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AuthorizationService } from '../auth/authorization.service.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { catalogCompany } from '../inventory/catalog-authority.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { auditProject } from '../projects/project-audit.js';
+import {
+  choice,
+  fields,
+  optionalText,
+  requiredText,
+  uuid,
+} from '../projects/project-input.js';
+import { databaseCode, serializable } from '../projects/project-policy.js';
 
-type CreateCategoryDto = {
-  name?: string;
-  code?: string;
-  description?: string;
-};
-
-type UpdateCategoryDto = {
-  name?: string;
-  description?: string;
-  isActive?: boolean;
-};
+const details = {
+  categoryAttributes: {
+    include: { attribute: true },
+    orderBy: { attribute: { name: 'asc' as const } },
+  },
+} as const;
 
 @Injectable()
 export class MaterialCategoriesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auth: AuthorizationService,
+  ) {}
 
-  private requiredText(value: unknown, field: string, max: number): string {
-    if (
-      typeof value !== 'string' ||
-      !value.trim() ||
-      value.trim().length > max
-    ) {
-      throw new BadRequestException(`Invalid ${field}`);
-    }
-    return value.trim();
-  }
-
-  async create(data: CreateCategoryDto) {
-    const name = this.requiredText(data?.name, 'name', 150);
-    const code = this.requiredText(data?.code, 'code', 50);
-
-    if (
-      data.description !== undefined &&
-      typeof data.description !== 'string'
-    ) {
-      throw new BadRequestException('Invalid description');
-    }
-
+  private async write<T>(
+    actor: string,
+    operation: (tx: Prisma.TransactionClient, companyId: string) => Promise<T>,
+  ) {
     try {
-      return await this.prisma.materialCategory.create({
-        data: {
-          name,
-          code,
-          description: data.description,
-          isActive: true,
-        },
-      });
-    } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException('Category code already exists');
-      }
+      return await serializable(this.prisma, async (tx) =>
+        operation(tx, await catalogCompany(actor, this.auth, tx)),
+      );
+    } catch (error) {
+      if (databaseCode(error, 'P2002'))
+        throw new ConflictException('Code already exists');
+      if (databaseCode(error, 'P2003'))
+        throw new ConflictException(
+          'Cannot remove catalog entries with related records',
+        );
       throw error;
     }
   }
 
-  async findAll() {
-    return this.prisma.materialCategory.findMany({
-      orderBy: { name: 'asc' },
+  create(input: unknown, actor: string) {
+    const body = fields(input, ['name', 'code', 'description']);
+    const data = {
+      name: requiredText(body.name, 'name', 150),
+      code: requiredText(body.code, 'code', 50),
+      description: optionalText(body.description, 'description', 4000),
+    };
+    return this.write(actor, async (tx, companyId) => {
+      const after = await tx.materialCategory.create({
+        data,
+        include: details,
+      });
+      await auditProject(tx, {
+        companyId,
+        actorUserId: actor,
+        entityType: 'MaterialCategory',
+        entityId: after.id,
+        action: 'MATERIAL_CATEGORY_CREATED',
+        after,
+      });
+      return after;
     });
   }
 
-  async findOne(id: string) {
-    const category = await this.prisma.materialCategory.findUnique({
-      where: { id },
+  findAll() {
+    return this.prisma.materialCategory.findMany({
+      include: details,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
+  }
 
-    if (!category) {
-      throw new NotFoundException('Material category not found');
-    }
-
+  async findOne(id: string, db: Prisma.TransactionClient = this.prisma) {
+    const category = await db.materialCategory.findUnique({
+      where: { id },
+      include: details,
+    });
+    if (!category) throw new NotFoundException('Material category not found');
     return category;
   }
 
-  async update(id: string, data: UpdateCategoryDto) {
-    await this.findOne(id);
-
-    if (!data || Object.keys(data).length === 0) {
-      throw new BadRequestException('No fields provided');
-    }
-
-    if (data.name !== undefined) {
-      this.requiredText(data.name, 'name', 150);
-    }
-
-    if (
-      data.description !== undefined &&
-      typeof data.description !== 'string'
-    ) {
-      throw new BadRequestException('Invalid description');
-    }
-
-    if (
-      data.isActive !== undefined &&
-      typeof data.isActive !== 'boolean'
-    ) {
+  update(id: string, input: unknown, actor: string) {
+    const body = fields(input, ['name', 'description', 'isActive'], true);
+    const { isActive } = body;
+    if (isActive !== undefined && typeof isActive !== 'boolean')
       throw new BadRequestException('isActive must be boolean');
-    }
-
-    const updateData = {
-      name: data.name?.trim(),
-      description: data.description,
-      isActive: data.isActive,
+    const data = {
+      name:
+        body.name === undefined
+          ? undefined
+          : requiredText(body.name, 'name', 150),
+      description: optionalText(body.description, 'description', 4000),
+      isActive,
     };
-
-    if (Object.values(updateData).every((value) => value === undefined)) {
-      throw new BadRequestException('No valid fields provided');
-    }
-
-    return this.prisma.materialCategory.update({
-      where: { id },
-      data: updateData,
+    return this.write(actor, async (tx, companyId) => {
+      const before = await this.findOne(id, tx);
+      const after = await tx.materialCategory.update({
+        where: { id },
+        data,
+        include: details,
+      });
+      await auditProject(tx, {
+        companyId,
+        actorUserId: actor,
+        entityType: 'MaterialCategory',
+        entityId: id,
+        action: 'MATERIAL_CATEGORY_UPDATED',
+        before,
+        after,
+      });
+      return after;
     });
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
-
-    try {
-      return await this.prisma.materialCategory.delete({
-        where: { id },
+  remove(id: string, actor: string) {
+    return this.write(actor, async (tx, companyId) => {
+      const before = await this.findOne(id, tx);
+      await tx.categoryAttribute.deleteMany({ where: { categoryId: id } });
+      const result = await tx.materialCategory.delete({ where: { id } });
+      await auditProject(tx, {
+        companyId,
+        actorUserId: actor,
+        entityType: 'MaterialCategory',
+        entityId: id,
+        action: 'MATERIAL_CATEGORY_DELETED',
+        before,
+        after: {},
       });
-    } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        error.code === 'P2003'
-      ) {
-        throw new ConflictException(
-          'Cannot delete category with related materials',
-        );
+      return result;
+    });
+  }
+
+  attributes() {
+    return this.prisma.attributeDefinition.findMany({
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+  }
+
+  createAttribute(input: unknown, actor: string) {
+    const body = fields(input, [
+      'name',
+      'code',
+      'dataType',
+      'unit',
+      'enumOptions',
+    ]);
+    const dataType = choice(body.dataType, 'data type', [
+      'STRING',
+      'NUMBER',
+      'BOOLEAN',
+      'ENUM',
+    ]);
+    if (
+      dataType === 'ENUM' &&
+      (!Array.isArray(body.enumOptions) ||
+        !body.enumOptions.length ||
+        body.enumOptions.length > 100)
+    )
+      throw new BadRequestException(
+        'List 1 to 100 allowed options for an enum',
+      );
+    if (dataType !== 'ENUM' && body.enumOptions !== undefined)
+      throw new BadRequestException('Options apply only to enum attributes');
+    const enumOptions = Array.isArray(body.enumOptions)
+      ? [
+          ...new Set(
+            body.enumOptions.map((value: unknown) =>
+              requiredText(value, 'option', 200),
+            ),
+          ),
+        ]
+      : [];
+    const data = {
+      dataType,
+      enumOptions,
+      name: requiredText(body.name, 'name', 150),
+      code: requiredText(body.code, 'code', 100),
+      unit: optionalText(body.unit, 'unit', 30),
+    };
+    return this.write(actor, async (tx, companyId) => {
+      const after = await tx.attributeDefinition.create({ data });
+      await auditProject(tx, {
+        companyId,
+        actorUserId: actor,
+        entityType: 'AttributeDefinition',
+        entityId: after.id,
+        action: 'ATTRIBUTE_CREATED',
+        after,
+      });
+      return after;
+    });
+  }
+
+  assignAttribute(categoryId: string, input: unknown, actor: string) {
+    const body = fields(input, [
+      'attributeId',
+      'isRequired',
+      'isHardConstraint',
+    ]);
+    const attributeId = uuid(body.attributeId, 'attributeId');
+    const { isRequired, isHardConstraint } = body;
+    if (
+      typeof isRequired !== 'boolean' ||
+      typeof isHardConstraint !== 'boolean'
+    )
+      throw new BadRequestException(
+        'Supply required and hard-constraint flags',
+      );
+    return this.write(actor, async (tx, companyId) => {
+      await this.findOne(categoryId, tx);
+      const attribute = await tx.attributeDefinition.findUnique({
+        where: { id: attributeId },
+      });
+      if (!attribute) throw new NotFoundException('Attribute not found');
+      if (isRequired) {
+        const missing = await tx.material.count({
+          where: {
+            categoryId,
+            isActive: true,
+            materialAttributeValues: { none: { attributeId } },
+          },
+        });
+        if (missing)
+          throw new ConflictException(
+            'Assign the attribute as optional and fill in active material specifications before requiring it',
+          );
       }
-      throw error;
-    }
+      const data = { isRequired, isHardConstraint };
+      const where = { categoryId_attributeId: { categoryId, attributeId } };
+      const before = await tx.categoryAttribute.findUnique({ where });
+      const after = await tx.categoryAttribute.upsert({
+        where,
+        create: { categoryId, attributeId, ...data },
+        update: data,
+      });
+      await auditProject(tx, {
+        companyId,
+        actorUserId: actor,
+        entityType: 'CategoryAttribute',
+        entityId: categoryId,
+        action: 'CATEGORY_ATTRIBUTE_ASSIGNED',
+        before: before ?? undefined,
+        after,
+      });
+      return after;
+    });
   }
 }

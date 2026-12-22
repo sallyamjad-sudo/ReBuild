@@ -22,6 +22,7 @@ describe('ProjectAllocationsService security', () => {
   const allocationId = '77777777-7777-4777-8777-777777777777';
 
   const project = {
+    status: 'ACTIVE',
     id: projectId,
     companyId,
   };
@@ -367,5 +368,15 @@ describe('ProjectAllocationsService security', () => {
     expect(
       prismaMock.reservation.count,
     ).not.toHaveBeenCalled();
+  });
+  it('keeps a released allocation record and clears only its available quantity', async () => {
+    await service.remove(allocationId, userId);
+    expect(prismaMock.reservation.count).toHaveBeenCalledWith({
+      where: { projectAllocationId: allocationId, status: 'ACTIVE' },
+    });
+    expect(prismaMock.projectAllocation.update).toHaveBeenCalledWith({
+      where: { id: allocationId }, data: { quantity: new Prisma.Decimal(0) },
+    });
+    expect(prismaMock.projectAllocation.delete).not.toHaveBeenCalled();
   });
 });

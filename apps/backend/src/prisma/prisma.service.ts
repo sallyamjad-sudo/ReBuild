@@ -11,6 +11,7 @@ export class PrismaService
 {
   constructor(configService: ConfigService) {
     super({
+      omit: { inventoryStock: { balanceRevision: true } },
       adapter: new PrismaPg({
         connectionString: configService.getOrThrow<string>('DATABASE_URL'),
       }),

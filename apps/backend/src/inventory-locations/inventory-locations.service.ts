@@ -1,8 +1,11 @@
+import { inventoryLocationScope, locationScopeRelations, stockLocationFilters } from './inventory-location-scope.js';
+import type { Prisma, ProjectStatus } from '../generated/prisma/client.js';
+import { assertLocationAcceptsActivity, assertProjectOperation, assertProjectOperations, ownerProjectId, serializable } from '../projects/project-policy.js';
+import { ProjectClosureService } from '../projects/project-closure.service.js';
 
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -37,6 +40,7 @@ export class InventoryLocationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly authorization: AuthorizationService,
+    private readonly closure: ProjectClosureService,
   ) {}
 
   private requireUser(userId?: string): string {
@@ -49,70 +53,24 @@ export class InventoryLocationsService {
     return userId;
   }
 
-  async loadLocation(id: string) {
-    return this.prisma.inventoryLocation.findUnique({
+  async loadLocation(id: string, db: Prisma.TransactionClient = this.prisma) {
+    return db.inventoryLocation.findUnique({
       where: { id },
-      include: {
-        site: {
-          include: {
-            project: true,
-          },
-        },
-        warehouse: true,
-      },
+      include: locationScopeRelations,
     });
-  }
-
-  private getScope(
-    location: LocationWithRelations,
-  ): PermissionScope {
-    if (location.site) {
-      if (
-        !location.site.project ||
-        location.site.project.companyId !==
-          location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid inventory location company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-        projectId: location.site.projectId,
-        siteId: location.siteId ?? undefined,
-      };
-    }
-
-    if (location.warehouse) {
-      if (
-        location.warehouse.companyId !==
-        location.companyId
-      ) {
-        throw new ForbiddenException(
-          'Invalid warehouse company scope',
-        );
-      }
-
-      return {
-        companyId: location.companyId,
-      };
-    }
-
-    throw new ForbiddenException(
-      'Inventory location has no verified scope',
-    );
   }
 
   private async authorize(
     userId: string,
     permissionCode: string,
     location: LocationWithRelations,
+    tx?: Prisma.TransactionClient,
   ) {
     await this.authorization.assertPermission(
       userId,
       permissionCode,
-      this.getScope(location),
+      inventoryLocationScope(location),
+      ...(tx ? [tx] as const : []),
     );
   }
 
@@ -134,102 +92,116 @@ export class InventoryLocationsService {
       );
     }
 
-    const company = await this.prisma.company.findUnique({
-      where: { id: data.companyId },
-    });
-
-    if (!company) {
-      throw new NotFoundException(
-        'Company not found',
-      );
-    }
-
-    let scope: PermissionScope = {
-      companyId: data.companyId,
-    };
-
-    if (data.siteId) {
-      const site = await this.prisma.site.findUnique({
-        where: { id: data.siteId },
-        include: { project: true },
+    const companyId = data.companyId;
+    return serializable(this.prisma, async (tx) => {
+      const company = await tx.company.findUnique({
+        where: { id: companyId },
       });
 
-      if (!site) {
+      if (!company) {
         throw new NotFoundException(
-          'Site not found',
+          'Company not found',
         );
       }
 
-      if (
-        !site.project ||
-        site.project.companyId !== data.companyId
-      ) {
-        throw new BadRequestException(
-          'Site belongs to a different company',
-        );
-      }
-
-      scope = {
-        companyId: data.companyId,
-        projectId: site.projectId,
-        siteId: data.siteId,
+      let projectStatus: ProjectStatus | undefined;
+      let parentActive = false;
+      let scope: PermissionScope = {
+        companyId: companyId,
       };
-    }
 
-    if (data.warehouseId) {
-      const warehouse =
-        await this.prisma.warehouse.findUnique({
-          where: { id: data.warehouseId },
+      if (data.siteId) {
+        const site = await tx.site.findUnique({
+          where: { id: data.siteId },
+          include: { project: true },
         });
 
-      if (!warehouse) {
-        throw new NotFoundException(
-          'Warehouse not found',
-        );
-      }
+        if (!site) {
+          throw new NotFoundException(
+            'Site not found',
+          );
+        }
 
-      if (
-        warehouse.companyId !== data.companyId
-      ) {
-        throw new BadRequestException(
-          'Warehouse belongs to a different company',
-        );
-      }
+        if (
+          !site.project ||
+          site.project.companyId !== companyId
+        ) {
+          throw new BadRequestException(
+            'Site belongs to a different company',
+          );
+        }
 
-      scope = {
-        companyId: data.companyId,
-      };
-    }
-
-    await this.authorization.assertPermission(
-      authenticatedUser,
-      'inventory_location.create',
-      scope,
-    );
-
-    try {
-      return await this.prisma.inventoryLocation.create({
-        data: {
-          companyId: data.companyId,
+        parentActive = site.status === 'ACTIVE';
+        projectStatus = site.project.status;
+        scope = {
+          companyId: companyId,
+          projectId: site.projectId,
           siteId: data.siteId,
-          warehouseId: data.warehouseId,
-          isActive: true,
-        },
-      });
-    } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException(
-          'Inventory location already exists for this site or warehouse',
-        );
+        };
       }
 
-      throw error;
-    }
+      if (data.warehouseId) {
+        const warehouse =
+          await tx.warehouse.findUnique({
+            where: { id: data.warehouseId }, include: { project: true },
+          });
+
+        if (!warehouse) {
+          throw new NotFoundException(
+            'Warehouse not found',
+          );
+        }
+
+        if (
+          warehouse.companyId !== companyId
+        ) {
+          throw new BadRequestException(
+            'Warehouse belongs to a different company',
+          );
+        }
+
+        if (warehouse.warehouseType === 'CENTRAL' ? warehouse.projectId !== null
+          : !warehouse.project || warehouse.project.companyId !== warehouse.companyId) {
+          throw new BadRequestException('Invalid warehouse scope');
+        }
+        parentActive = warehouse.isActive;
+        projectStatus = warehouse.project?.status;
+        scope = { companyId, ...(warehouse.projectId ? { projectId: warehouse.projectId } : {}) };
+      }
+
+      await this.authorization.assertPermission(
+        authenticatedUser,
+        'inventory_location.create',
+        scope,
+        tx,
+      );
+      if (!parentActive) throw new ConflictException('The inventory location parent is inactive');
+      if (projectStatus) assertProjectOperation({ status: projectStatus }, 'configure');
+
+      try {
+        return await tx.inventoryLocation.create({
+          data: {
+            companyId: companyId,
+            siteId: data.siteId,
+            warehouseId: data.warehouseId,
+            isActive: true,
+          },
+        });
+      } catch (error: unknown) {
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          error.code === 'P2002'
+        ) {
+          throw new ConflictException(
+            'Inventory location already exists for this site or warehouse',
+          );
+        }
+
+        throw error;
+      }
+    });
   }
 
   async findAll(
@@ -238,74 +210,16 @@ export class InventoryLocationsService {
   ) {
     const authenticatedUser = this.requireUser(userId);
 
-    const memberships =
-      await this.prisma.companyMember.findMany({
-        where: {
-          userId: authenticatedUser,
-          status: 'ACTIVE',
-          company: {
-            status: 'ACTIVE',
-          },
-        },
-        select: {
-          companyId: true,
-        },
+    return serializable(this.prisma, async (tx) => {
+      const scopes = stockLocationFilters(await this.authorization.grants(authenticatedUser, ['inventory_location.read'], tx, companyId));
+      if (!scopes.length) return [];
+      return tx.inventoryLocation.findMany({
+        where: { OR: scopes },
+        include: { site: { select: { id: true, projectId: true, name: true, status: true } },
+          warehouse: { select: { id: true, projectId: true, name: true, warehouseType: true, isActive: true } } },
+        orderBy: { createdAt: 'desc' },
       });
-
-    const allowedCompanyIds =
-      memberships.map((member) => member.companyId);
-
-    const companyIds = companyId
-      ? allowedCompanyIds.filter(
-          (id) => id === companyId,
-        )
-      : allowedCompanyIds;
-
-    if (companyIds.length === 0) {
-      return [];
-    }
-
-    const locations =
-      await this.prisma.inventoryLocation.findMany({
-        where: {
-          companyId: {
-            in: companyIds,
-          },
-        },
-        include: {
-          site: {
-            include: {
-              project: true,
-            },
-          },
-          warehouse: true,
-        },
-        orderBy: {
-          createdAt: 'desc',
-        },
-      });
-
-    const authorizedLocations = [];
-
-    for (const location of locations) {
-      try {
-        await this.authorize(
-          authenticatedUser,
-          'inventory_location.read',
-          location,
-        );
-
-        authorizedLocations.push(location);
-      } catch (error: unknown) {
-        if (error instanceof ForbiddenException) {
-          continue;
-        }
-
-        throw error;
-      }
-    }
-
-    return authorizedLocations;
+    });
   }
 
   async findOne(
@@ -328,7 +242,9 @@ export class InventoryLocationsService {
       location,
     );
 
-    return location;
+    const { site, warehouse, ...record } = location;
+    return { ...record, site: site && { id: site.id, projectId: site.projectId, name: site.name, status: site.status },
+      warehouse: warehouse && { id: warehouse.id, projectId: warehouse.projectId, name: warehouse.name, warehouseType: warehouse.warehouseType, isActive: warehouse.isActive } };
   }
 
   async update(
@@ -347,25 +263,31 @@ export class InventoryLocationsService {
       );
     }
 
-    const location = await this.loadLocation(id);
+    return serializable(this.prisma, async (tx) => {
+      const location = await this.loadLocation(id, tx);
 
-    if (!location) {
-      throw new NotFoundException(
-        'Inventory location not found',
+      if (!location) {
+        throw new NotFoundException(
+          'Inventory location not found',
+        );
+      }
+
+      await this.authorize(
+        authenticatedUser,
+        'inventory_location.update',
+        location,
+        tx,
       );
-    }
 
-    await this.authorize(
-      authenticatedUser,
-      'inventory_location.update',
-      location,
-    );
-
-    return this.prisma.inventoryLocation.update({
-      where: { id },
-      data: {
-        isActive: data.isActive,
-      },
+      await assertProjectOperations(tx, [ownerProjectId(location)], 'configure');
+      if (data.isActive) assertLocationAcceptsActivity({ ...location, isActive: true });
+      if (!data.isActive && location.isActive) await this.closure.assertLocationCanDeactivate(tx, { id });
+      return tx.inventoryLocation.update({
+        where: { id },
+        data: {
+          isActive: data.isActive,
+        },
+      });
     });
   }
 
@@ -375,37 +297,25 @@ export class InventoryLocationsService {
   ) {
     const authenticatedUser = this.requireUser(userId);
 
-    const location = await this.loadLocation(id);
+    return serializable(this.prisma, async (tx) => {
+      const location = await this.loadLocation(id, tx);
 
-    if (!location) {
-      throw new NotFoundException(
-        'Inventory location not found',
-      );
-    }
-
-    await this.authorize(
-      authenticatedUser,
-      'inventory_location.delete',
-      location,
-    );
-
-    try {
-      return await this.prisma.inventoryLocation.delete({
-        where: { id },
-      });
-    } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        error.code === 'P2003'
-      ) {
-        throw new ConflictException(
-          'Cannot delete inventory location with related records',
+      if (!location) {
+        throw new NotFoundException(
+          'Inventory location not found',
         );
       }
 
-      throw error;
-    }
+      await this.authorize(
+        authenticatedUser,
+        'inventory_location.delete',
+        location,
+        tx,
+      );
+
+      await assertProjectOperations(tx, [ownerProjectId(location)], 'configure');
+      await this.closure.assertLocationCanDeactivate(tx, { id });
+      return tx.inventoryLocation.update({ where: { id }, data: { isActive: false } });
+    });
   }
 }

@@ -1,5 +1,9 @@
-import MaterialDemand from './pages/MaterialDemand/MaterialDemand'
+import { lazy, Suspense } from 'react'
+
+const Workspace = lazy(() => import('./pages/Projects/ProjectsPage'))
 
 export default function App() {
-  return <MaterialDemand />
+  return <Suspense fallback={<p role="status">Loading ReBuild…</p>}>
+    <Workspace />
+  </Suspense>
 }

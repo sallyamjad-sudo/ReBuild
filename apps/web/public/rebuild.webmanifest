@@ -1,0 +1,11 @@
+{
+  "name": "ReBuild",
+  "short_name": "ReBuild",
+  "id": "/",
+  "start_url": "/driver",
+  "scope": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }],
+  "theme_color": "#07382c",
+  "background_color": "#f3f1ec"
+}

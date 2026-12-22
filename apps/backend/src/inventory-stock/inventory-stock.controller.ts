@@ -11,6 +11,7 @@ import {
 import type { Request } from 'express';
 
 import { InventoryStockService } from './inventory-stock.service.js';
+import { fields, uuid } from '../projects/project-input.js';
 
 type AuthenticatedRequest = Request & {
   user?: {
@@ -28,9 +29,13 @@ export class InventoryStockController {
   @Post()
   create(
     @Req() request: AuthenticatedRequest,
-    @Body() body: Parameters<InventoryStockService['create']>[0],
+    @Body() input: unknown,
   ) {
-    return this.stockService.create(body, request.user?.id);
+    const body = fields(input, ['batchId', 'locationId', 'requestKey']);
+    return this.stockService.create({
+      batchId: uuid(body.batchId, 'batchId'), locationId: uuid(body.locationId, 'locationId'),
+      requestKey: body.requestKey === undefined ? undefined : uuid(body.requestKey, 'requestKey'),
+    }, request.user?.id);
   }
 
   @Get()

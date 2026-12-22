@@ -10,5 +10,6 @@ import { StockMovementsService } from './stock-movements.service.js';
   imports: [AuthModule],
   controllers: [StockMovementsController],
   providers: [StockMovementsService],
+  exports: [StockMovementsService],
 })
 export class StockMovementsModule {}

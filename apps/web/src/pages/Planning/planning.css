@@ -1,0 +1,167 @@
+.pm-sidebar nav {
+  min-height: 0;
+  overflow: auto;
+}
+.planning {
+  max-width: 1100px;
+  margin: auto;
+  color: #173a35;
+  overflow-wrap: anywhere;
+}
+.planning header,
+.planning section,
+.planning form {
+  border: 1px solid #d7e3dd;
+  background: white;
+  border-radius: 16px;
+  padding: clamp(16px, 3vw, 32px);
+  margin-bottom: 18px;
+}
+.planning header {
+  background: linear-gradient(115deg, #143e38, #22665b);
+  color: white;
+}
+.planning h1 {
+  color: inherit;
+  margin: 8px 0 24px;
+  font-size: clamp(25px, 4vw, 38px);
+}
+.planning h2,
+.planning button {
+  text-transform: capitalize;
+}
+.planning label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.planning input,
+.planning select,
+.planning button {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: white;
+  color: #163b36;
+  border: 1px solid #bccfc9;
+  font: inherit;
+}
+.planning input,
+.planning select {
+  width: 100%;
+}
+.planning nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 20px 0;
+}
+.planning button {
+  cursor: pointer;
+  font-size: 14px;
+}
+.planning button:hover,
+.planning button[aria-pressed='true'],
+.planning .planning-primary {
+  color: white;
+  background: #126756;
+}
+.planning button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.planning .planning-primary {
+  display: block;
+  margin-top: 18px;
+}
+.planning fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.planning-grid,
+.planning-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(222px, 100%), 1fr));
+  gap: 16px;
+  margin: 12px 0;
+}
+.planning-stats div,
+.planning .ev-row {
+  padding: 14px;
+  border-radius: 10px;
+  background: #f2f7f4;
+  margin: 6px 0;
+}
+.planning-stats strong {
+  display: block;
+  font-size: 24px;
+  margin-top: 6px;
+}
+.planning dl {
+  margin: 0;
+}
+.planning dl > div {
+  padding: 7px 0;
+  border-bottom: 1px solid #dbe6df;
+}
+.planning dt {
+  font-size: 13px;
+  font-weight: 650;
+  color: #426960;
+}
+.planning dd {
+  margin: 4px 0 0 8px;
+}
+.planning .bars > div > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.planning .bar-track {
+  background: #e7efec;
+  border-radius: 6px;
+  margin: 6px 0 14px;
+}
+.planning .bar-track span {
+  display: block;
+  background: #218675;
+  height: 10px;
+  border-radius: 6px;
+}
+.planning-scroll {
+  overflow: auto;
+}
+.planning table {
+  width: 100%;
+  text-align: left;
+}
+.planning td,
+.planning th {
+  padding: 10px;
+}
+.planning [role='alert'] {
+  color: #912e1a;
+  background: #fff1e7;
+  padding: 14px;
+}
+@media (max-width: 740px) {
+  .planning nav {
+    flex-wrap: nowrap;
+    overflow: auto;
+  }
+  .planning nav button {
+    white-space: nowrap;
+  }
+  .planning .ev-row {
+    padding: 6px;
+  }
+  .planning dd {
+    margin-left: 2px;
+  }
+}

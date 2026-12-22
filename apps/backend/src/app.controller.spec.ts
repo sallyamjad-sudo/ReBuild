@@ -8,9 +8,7 @@ describe('AppController', () => {
   let controller: AppController;
 
   const mockPrismaService = {
-    company: {
-      count: vi.fn(),
-    },
+    $queryRaw: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -34,16 +32,15 @@ describe('AppController', () => {
   });
 
   it('should return database health status', async () => {
-    mockPrismaService.company.count.mockResolvedValue(5);
+    mockPrismaService.$queryRaw.mockResolvedValue(5);
 
     const result = await controller.checkDatabase();
 
     expect(result).toEqual({
       status: 'ok',
       database: 'connected',
-      companies: 5,
     });
 
-    expect(mockPrismaService.company.count).toHaveBeenCalledTimes(1);
+    expect(mockPrismaService.$queryRaw).toHaveBeenCalledTimes(1);
   });
 });

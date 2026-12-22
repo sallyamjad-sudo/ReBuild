@@ -8,12 +8,12 @@ describe('MaterialBatchesController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MaterialBatchesController],
-      providers: [
-        { provide: MaterialBatchesService, useValue: {} },
-      ],
+      providers: [{ provide: MaterialBatchesService, useValue: {} }],
     }).compile();
 
-    controller = module.get<MaterialBatchesController>(MaterialBatchesController);
+    controller = module.get<MaterialBatchesController>(
+      MaterialBatchesController,
+    );
   });
 
   it('should be defined', () => {

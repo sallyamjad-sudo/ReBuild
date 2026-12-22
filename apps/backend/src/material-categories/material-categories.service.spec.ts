@@ -1,4 +1,5 @@
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AuthorizationService } from '../auth/authorization.service.js';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MaterialCategoriesService } from './material-categories.service.js';
 
@@ -10,6 +11,7 @@ describe('MaterialCategoriesService', () => {
       providers: [
         MaterialCategoriesService,
         { provide: PrismaService, useValue: {} },
+        { provide: AuthorizationService, useValue: {} },
       ],
     }).compile();
 
