@@ -207,6 +207,22 @@ try {
   await page.getByText(siteName, { exact: true }).waitFor();
   await page.screenshot({ path: join(artifacts, 'desktop-project-sites.png'), fullPage: true });
 
+  // Long operation menus must scroll within their own container on phones.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const name of ['Transfer vs purchase', 'BOQ & procurement']) {
+    await page.getByRole('link', { name, exact: true }).click();
+    await page.getByRole('heading', { name, exact: true }).waitFor();
+    await page.getByRole('navigation', { name: 'Operations' }).waitFor();
+    const width = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.documentElement.scrollWidth;
+    });
+    const clipped = await page.locator('.planning nav button').evaluateAll(buttons =>
+      buttons.filter(button => button.scrollWidth > button.clientWidth + 1).map(button => button.textContent));
+    assert.deepEqual(clipped, [], name + ' operation labels should fit their buttons');
+    assert(width <= 391, name + ' overflows the 390px viewport at ' + width + 'px');
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole('link', { name: 'Analytics & sustainability' }).click();
   await page.getByRole('heading', { name: 'Analytics & sustainability' }).waitFor();
   await page.getByLabel(/^Project/).selectOption(project.id);
