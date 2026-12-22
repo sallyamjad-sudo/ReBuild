@@ -1,0 +1,35 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 500" fill="none">
+  <defs>
+    <pattern id="draft-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" stroke="#F3F2EF" stroke-opacity=".13" stroke-width=".65"/>
+    </pattern>
+    <pattern id="stone-hatch" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-2 7 7-2M5 8 8 5" stroke="#F3F2EF" stroke-opacity=".23" stroke-width=".7"/>
+    </pattern>
+  </defs>
+  <path d="M44 89h592v373H44z" fill="url(#draft-grid)" opacity=".58"/>
+
+  <g stroke="#F3F2EF" stroke-width=".8" opacity=".52">
+    <path d="M27 442h628M44 90v373m568-280v279m-38-258h62m-62 78h62m-62 77h62m-62 78h62" stroke-dasharray="5 5"/>
+    <path d="m606 198 12 12m-12 66 12 12m-12 65 12 12m-12 66 12 12M325 103h34m-17-14v28"/>
+    <path d="M79 459h484m-475-7-13 14m493-14-13 14"/>
+  </g>
+
+  <path d="M88 437V235L342 111l222 98v228L342 394Z" fill="#073B2E"/>
+  <path d="M342 111v283l222 43V209Z" fill="#F3F2EF" fill-opacity=".045"/>
+  <path d="M93 236l28-14v208l-28 6zm40-20 28-14v219l-28 6zm42-20 28-14v230l-28 6zm43-21 28-14v241l-28 6z" fill="url(#stone-hatch)"/>
+
+  <g stroke="#F3F2EF" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m81 234 261-133 229 103v10L342 111 81 244zm7 6v197l254-43 222 43V211M342 111v283" stroke-width="1.85"/>
+    <path d="m88 301 254-101 222 82m-476 25 254-101 222 82M88 371l254-78 222 65m-476 19 254-78 222 65" stroke-width="1.35"/>
+    <path d="M121 430V225m40 199V205m42 211V185m43 224V163m45 238V142m-6 260V145m-43 265V165m-43 252V187m-42 237V207" stroke-width="1.05"/>
+    <path d="M385 403V130m42 281V149m42 270V169m41 258V187m34 247V201m-157 202V132m42 279V150m42 269V170m41 257V188" stroke-width="1.05" opacity=".87"/>
+    <path d="m77 440 265-46 232 46M66 447h522" stroke-width="1.5"/>
+    <path d="M96 291l18-8v-31l-18 9zm35-15 22-9v-32l-22 10zm42-17 23-9v-35l-23 11zm44-18 20-8v-38l-20 10zm42-18 20-8v-40l-20 10z" stroke-width=".75" opacity=".78"/>
+    <path d="m353 217 25 9v43l-25-9zm44 16 22 8v41l-22-8zm41 15 23 8v39l-23-8zm41 15 23 8v37l-23-8zm42 15 16 6v35l-16-6z" stroke-width=".75" opacity=".8"/>
+  </g>
+
+  <g stroke="#BF7908" stroke-width="1.5" opacity=".9">
+    <path d="M342 93v17m-8-8h16m-269 35v24m-12-12h24m516 280v16m-8-8h16"/>
+  </g>
+</svg>

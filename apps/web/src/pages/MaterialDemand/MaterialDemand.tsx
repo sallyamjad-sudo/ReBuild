@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import logo from './assets/demand/logo.webp'
+import { BrandMark, Icon } from '../../ui'
 import './App.css'
 
 type Material = { name: string; unit: string; required: number; available: number }
-type Project = 'North Tower' | 'Garden Villas'
+type Project = 'Nablus Residential Complex' | 'Ramallah Commercial Center'
 
 const initialMaterials: Record<Project, Material[]> = {
-  'North Tower': [
+  'Nablus Residential Complex': [
     { name: 'Cement', unit: 'bags', required: 100, available: 70 },
     { name: 'Rebar', unit: 'tons', required: 10, available: 12 },
     { name: 'Tiles', unit: 'boxes', required: 50, available: 50 },
@@ -16,11 +16,11 @@ const initialMaterials: Record<Project, Material[]> = {
     { name: 'Plywood', unit: 'sheets', required: 80, available: 60 },
     { name: 'Electrical cable', unit: 'm', required: 250, available: 250 },
   ],
-  'Garden Villas': [],
+  'Ramallah Commercial Center': [],
 }
 const sections = [
-  ['overview', 'Overview'], ['projects', 'Projects'], ['inventory', 'Inventory'],
-  ['demand', 'Material Demand'], ['transfers', 'Transfers'], ['reports', 'Reports'],
+  ['dashboard', 'Overview'], ['building', 'Projects'], ['stock', 'Inventory'],
+  ['procurement', 'Material Demand'], ['optimization', 'Transfers'], ['analytics', 'Reports'],
 ]
 const statuses = ['Shortage', 'Surplus', 'Balanced'] as const
 
@@ -31,7 +31,7 @@ function statusOf({ available, required }: Material) {
 }
 
 function App() {
-  const [project, setProject] = useState<Project>('North Tower')
+  const [project, setProject] = useState<Project>('Nablus Residential Complex')
   const [projects, setProjects] = useState(initialMaterials)
   const dialog = useRef<HTMLDialogElement>(null)
   const materials = projects[project]
@@ -52,11 +52,11 @@ function App() {
   return (
     <div className="layout">
       <aside className="sidebar">
-        <img className="logo" src={logo} alt="ReBuild" />
+        <div className="logo"><BrandMark /> ReBuild</div>
         <ul className="sections" aria-label="Workspace sections">
           {sections.map(([icon, label]) => (
-            <li key={icon} aria-current={icon === 'demand' ? 'page' : undefined}>
-              <img src={new URL(`./assets/demand/${icon}.png`, import.meta.url).href} alt="" />{label}
+            <li key={icon} aria-current={icon === 'procurement' ? 'page' : undefined}>
+              <Icon name={icon} />{label}
             </li>
           ))}
         </ul>
