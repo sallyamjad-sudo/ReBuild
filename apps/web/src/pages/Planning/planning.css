@@ -3,6 +3,8 @@
   overflow: auto;
 }
 .planning {
+  min-width: 0;
+  width: 100%;
   max-width: 1100px;
   margin: auto;
   color: #173a35;
@@ -20,6 +22,9 @@
 .planning header {
   background: linear-gradient(115deg, #143e38, #22665b);
   color: white;
+}
+.planning header small {
+  color: #d5eee7;
 }
 .planning h1 {
   color: inherit;
@@ -156,6 +161,7 @@
     overflow: auto;
   }
   .planning nav button {
+    flex: 0 0 auto;
     white-space: nowrap;
   }
   .planning .ev-row {
