@@ -356,3 +356,4 @@ describe('synthetic location-aware optimization through the OSRM adapter', () =>
     ]);
   });
 });
+ 
