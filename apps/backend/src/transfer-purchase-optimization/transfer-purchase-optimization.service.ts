@@ -8,7 +8,7 @@ import {
   AuthorizationService,
   type PermissionScope,
 } from '../auth/authorization.service.js';
-import { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type FulfillmentRate } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { deadlineInstant } from './deadline.js';
 import { optimize, type Plan, type Source } from './fulfillment-optimizer.js';
@@ -54,6 +54,41 @@ type Location = {
   companyId: string;
 };
 
+export type SourceOverride = {
+  sourceId: string;
+  exclude?: boolean;
+  maxQuantity?: string;
+  unitPrice?: string;
+  fixedChargePerTrip?: string;
+  chargePerKilometer?: string;
+  readyAt?: string;
+};
+export type SimulationOverrides = {
+  requiredQuantity?: string;
+  deadline?: string;
+  sources?: SourceOverride[];
+};
+type SourceInput = {
+  id: string;
+  kind: Source['kind'];
+  origin: Location | null;
+  maximum: Decimal;
+  minimum: Decimal;
+  batch: string | null;
+  readyAt: Date;
+  sourceScope?: PermissionScope;
+  exclusionReason?: string;
+  expiresAt?: Date | null;
+  quotation?: {
+    offerId: string;
+    unitPrice: Decimal;
+    handlingFee: Decimal | null;
+    deliveryFee: Decimal | null;
+    deliveryIncludesTransport: boolean;
+    dispatchOverrideUntil: Date;
+  };
+};
+
 function verifiedPoint(
   location: Location | null,
   companyId: string,
@@ -84,9 +119,17 @@ export class TransferPurchaseOptimizationService {
     userId: string,
     scope: PermissionScope,
     permission = 'optimization.run',
+    db?: Prisma.TransactionClient,
   ) {
     try {
-      await this.authorization.assertPermission(userId, permission, scope);
+      if (db)
+        await this.authorization.assertPermission(
+          userId,
+          permission,
+          scope,
+          db,
+        );
+      else await this.authorization.assertPermission(userId, permission, scope);
       return true;
     } catch (error) {
       if (error instanceof ForbiddenException) return false;
@@ -350,8 +393,101 @@ export class TransferPurchaseOptimizationService {
     scope: PermissionScope,
     input: { currencyCode: string; deadline?: string },
   ) {
+    const snapshot = await this.prepare(requestItemId, userId, scope, input);
+    const { response, plans, pins, byId, result, requiredQuantity } =
+      await this.evaluate(snapshot, new Map());
+    const { now, match } = snapshot;
+    const run = await this.prisma.optimizationRun.create({
+      data: {
+        companyId: scope.companyId,
+        requestItemId,
+        matchResultId: match?.id,
+        algorithmVersion: 'bounded-exact-v1',
+        status: 'COMPLETED',
+        objective: 'MINIMUM_COST',
+        currencyCode: input.currencyCode,
+        startedAt: now,
+        completedAt: new Date(),
+        parameters: { ...response, mapCandidates: pins },
+        optimizationOptions: {
+          create: plans.map(({ category, plan, shipments }, index) => ({
+            optionType:
+              category === 'PARTIAL'
+                ? new Set(shipments.map((line) => line.kind)).size === 2
+                  ? 'MIXED'
+                  : shipments[0].kind
+                : (category as 'TRANSFER' | 'PURCHASE' | 'MIXED'),
+            rank: index + 1,
+            totalCost: plan.cost.toDecimalPlaces(2),
+            isRecommended: plan === result.recommended,
+            coveredQuantity: plan.quantity,
+            remainingQuantity: requiredQuantity.minus(plan.quantity),
+            transportCost: shipments
+              .reduce((total, line) => total.plus(line.costs.transport), zero)
+              .toDecimalPlaces(2),
+            purchaseCost: shipments
+              .reduce((total, line) => total.plus(line.costs.purchase), zero)
+              .toDecimalPlaces(2),
+            sourceLines: {
+              create: plan.allocations.map(({ source, quantity }) => ({
+                sourceType:
+                  source.kind === 'TRANSFER' ? 'INVENTORY' : 'SUPPLIER_OFFER',
+                inventoryStockId:
+                  source.kind === 'TRANSFER' ? source.id : undefined,
+                supplierMaterialOfferId: byId.get(source.id)?.offerId,
+                supplierCommitmentId:
+                  source.kind === 'PURCHASE' ? source.id : undefined,
+                quantity,
+                estimatedUnitCost: source.unitCost.toDecimalPlaces(2),
+              })),
+            },
+          })),
+        },
+      },
+    });
+    return { runId: run.id, ...response };
+  }
+
+  async simulate(
+    requestItemId: string,
+    userId: string,
+    scope: PermissionScope,
+    input: {
+      currencyCode: string;
+      deadline?: string;
+      scenarios: { name: string; overrides: SimulationOverrides }[];
+    },
+  ) {
+    if (
+      new Set(input.scenarios.map((scenario) => scenario.name)).size !==
+      input.scenarios.length
+    )
+      throw new BadRequestException('Scenario names must be unique');
+    const snapshot = await this.prisma.$transaction(
+      (db) => this.prepare(requestItemId, userId, scope, input, db, true),
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    const routes = new Map<string, Route | null>();
+    const baseline = (await this.evaluate(snapshot, routes)).response;
+    const scenarios = [];
+    for (const scenario of input.scenarios) {
+      const result = (await this.evaluate(snapshot, routes, scenario.overrides))
+        .response;
+      scenarios.push({ name: scenario.name, result });
+    }
+    return { baseline, scenarios };
+  }
+
+  private async prepare(
+    requestItemId: string,
+    userId: string,
+    scope: PermissionScope,
+    input: { currencyCode: string; deadline?: string },
+    db: Prisma.TransactionClient = this.prisma,
+    simulation = false,
+  ) {
     const now = new Date();
-    const item = await this.prisma.materialRequestItem.findFirst({
+    const item = await db.materialRequestItem.findFirst({
       where: { id: requestItemId, request: scope },
       include: {
         material: true,
@@ -377,7 +513,7 @@ export class TransferPurchaseOptimizationService {
     }
 
     // Matching counts active and consumed reservations as already covered.
-    const previousReservations = await this.prisma.reservation.aggregate({
+    const previousReservations = await db.reservation.aggregate({
       where: { requestItemId, status: { in: ['ACTIVE', 'CONSUMED'] } },
       _sum: { quantity: true },
     });
@@ -400,32 +536,26 @@ export class TransferPurchaseOptimizationService {
           destination ? destinationLocation?.timeZone : null,
         )
       : null;
-    const warnings: { id?: string; code: string }[] = [];
-    if (!destination) warnings.push({ code: 'DESTINATION_UNVERIFIED' });
-    if (deadlineMs === null) warnings.push({ code: 'DEADLINE_UNVERIFIED' });
-    const candidates: Candidate[] = [];
-    const pins: StoredMapCandidate[] = [];
-    const routes = new Map<string, Route | null>();
-    const match = requiredQuantity.gt(0)
-      ? await this.prisma.matchResult.findFirst({
-          where: {
-            requestItemId,
-            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-          },
-          orderBy: [{ executedAt: 'desc' }, { id: 'desc' }],
-          include: { matchCandidates: { orderBy: { rank: 'asc' } } },
-        })
-      : null;
-    if (!match && requiredQuantity.gt(0))
-      warnings.push({ code: 'MATCHING_RESULT_UNAVAILABLE' });
-
+    const inputs: SourceInput[] = [];
+    let rates: FulfillmentRate[] = [];
+    const match =
+      simulation || requiredQuantity.gt(0)
+        ? await db.matchResult.findFirst({
+            where: {
+              requestItemId,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+            orderBy: [{ executedAt: 'desc' }, { id: 'desc' }],
+            include: { matchCandidates: { orderBy: { rank: 'asc' } } },
+          })
+        : null;
     if (
-      requiredQuantity.gt(0) &&
+      (simulation || requiredQuantity.gt(0)) &&
       destination &&
       destinationLocation &&
-      deadlineMs !== null
+      (simulation || deadlineMs !== null)
     ) {
-      const rates = await this.prisma.fulfillmentRate.findMany({
+      rates = await db.fulfillmentRate.findMany({
         where: {
           companyId: scope.companyId,
           materialId: item.materialId,
@@ -445,26 +575,324 @@ export class TransferPurchaseOptimizationService {
         },
       });
 
-      const add = async (data: {
-        id: string;
-        kind: Source['kind'];
-        origin: Location | null;
-        maximum: Decimal;
-        minimum: Decimal;
-        batch: string | null;
-        readyAt: Date;
-        sourceScope?: PermissionScope;
-        exclusionReason?: string;
-        expiresAt?: Date | null;
-        quotation?: {
-          offerId: string;
-          unitPrice: Decimal;
-          handlingFee: Decimal | null;
-          deliveryFee: Decimal | null;
-          deliveryIncludesTransport: boolean;
-        };
-      }) => {
-        const origin = verifiedPoint(data.origin, scope.companyId, now);
+      const eligible = new Map<string, Decimal>();
+      for (const candidate of match?.matchCandidates ?? []) {
+        const previous = eligible.get(candidate.inventoryStockId);
+        eligible.set(
+          candidate.inventoryStockId,
+          previous
+            ? Prisma.Decimal.max(previous, candidate.eligibleQuantity)
+            : candidate.eligibleQuantity,
+        );
+      }
+      const stocks = await db.inventoryStock.findMany({
+        where: {
+          id: { in: [...eligible.keys()] },
+          batch: { materialId: item.materialId },
+          location: {
+            companyId: scope.companyId,
+            isActive: true,
+            OR: [{ siteId: null }, { siteId: { not: request.siteId } }],
+          },
+        },
+        include: {
+          batch: true,
+          location: {
+            include: {
+              site: { include: { project: true } },
+              warehouse: { include: { project: true } },
+              fulfillmentLocation: true,
+            },
+          },
+          projectAllocations: true,
+          reservations: {
+            where: {
+              status: 'ACTIVE',
+              projectAllocationId: null,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      });
+      for (const stock of stocks) {
+        const { site, warehouse, fulfillmentLocation } = stock.location;
+        if (
+          (!site && !warehouse) ||
+          (site && warehouse) ||
+          (site &&
+            (site.status !== 'ACTIVE' ||
+              site.project.companyId !== scope.companyId)) ||
+          (warehouse &&
+            (!warehouse.isActive ||
+              warehouse.companyId !== scope.companyId ||
+              (warehouse.project &&
+                warehouse.project.companyId !== scope.companyId)))
+        )
+          continue;
+        if (
+          !(await this.canUseSource(
+            userId,
+            {
+              companyId: scope.companyId,
+              projectId:
+                site?.projectId ??
+                (warehouse?.warehouseType === 'PROJECT'
+                  ? warehouse.projectId
+                  : undefined) ??
+                undefined,
+              siteId: site?.id,
+            },
+            'optimization.run',
+            simulation ? db : undefined,
+          ))
+        )
+          continue;
+        const available = [
+          ...stock.projectAllocations,
+          ...stock.reservations,
+        ].reduce(
+          (quantity, hold) => quantity.minus(hold.quantity),
+          stock.usableQuantity,
+        );
+        const maximum = Prisma.Decimal.min(
+          available,
+          eligible.get(stock.id) ?? zero,
+        );
+        inputs.push({
+          id: stock.id,
+          kind: 'TRANSFER',
+          exclusionReason: maximum.lte(0)
+            ? 'NO_TRANSFERABLE_QUANTITY'
+            : undefined,
+          maximum,
+          minimum: zero,
+          batch: stock.batchId,
+          readyAt: now,
+          sourceScope: {
+            companyId: scope.companyId,
+            projectId:
+              site?.projectId ??
+              (warehouse?.warehouseType === 'PROJECT'
+                ? warehouse.projectId
+                : undefined) ??
+              undefined,
+            siteId: site?.id,
+          },
+          expiresAt: stock.batch.expiresAt,
+          origin:
+            fulfillmentLocation &&
+            (!fulfillmentLocation.siteId ||
+              fulfillmentLocation.siteId === site?.id) &&
+            (!fulfillmentLocation.warehouseId ||
+              fulfillmentLocation.warehouseId === warehouse?.id) &&
+            !fulfillmentLocation.supplierId
+              ? fulfillmentLocation
+              : null,
+        });
+      }
+
+      if (
+        await this.canUseSource(
+          userId,
+          { companyId: scope.companyId },
+          'optimization.run',
+          simulation ? db : undefined,
+        )
+      ) {
+        const commitments = await db.supplierQuantityCommitment.findMany({
+          where: {
+            remainingQuantity: { gt: 0 },
+            confirmedAt: { lte: now },
+            expiresAt: { gt: now },
+            revokedAt: null,
+            quotation: {
+              approvedAt: { lte: now },
+              approvedById: { not: null },
+              revokedAt: null,
+              validFrom: { lte: now },
+              validUntil: { gt: now },
+              unit: item.unit,
+              offer: {
+                isActive: true,
+                materialId: item.materialId,
+                supplier: { companyId: scope.companyId, status: 'ACTIVE' },
+              },
+            },
+          },
+          include: {
+            quotation: { include: { dispatchLocation: true, offer: true } },
+          },
+          orderBy: { id: 'asc' },
+        });
+        for (const commitment of commitments) {
+          const quote = commitment.quotation;
+          if (
+            quote.dispatchLocation.supplierId !== quote.offer.supplierId ||
+            quote.dispatchLocation.siteId ||
+            quote.dispatchLocation.warehouseId ||
+            quote.dispatchLocation.inventoryLocationId ||
+            quote.unitPrice.lt(0) ||
+            commitment.remainingQuantity.gt(commitment.confirmedQuantity)
+          )
+            continue;
+          inputs.push({
+            id: commitment.id,
+            kind: 'PURCHASE',
+            exclusionReason:
+              item.technicalRequirements &&
+              Object.keys(item.technicalRequirements).length
+                ? 'QUOTATION_TECHNICAL_ELIGIBILITY_UNVERIFIED'
+                : quote.currencyCode !== input.currencyCode
+                  ? 'CURRENCY_INCOMPARABLE'
+                  : undefined,
+            maximum: commitment.remainingQuantity,
+            minimum: Prisma.Decimal.max(
+              quote.minimumQuantity,
+              quote.offer.minimumOrderQuantity,
+            ),
+            origin: quote.dispatchLocation,
+            readyAt: commitment.readyAt,
+            quotation: {
+              ...quote,
+              dispatchOverrideUntil: new Date(
+                Math.min(+quote.validUntil, +commitment.expiresAt),
+              ),
+            },
+            batch: commitment.supplierBatchRef
+              ? quote.offer.supplierId + ':' + commitment.supplierBatchRef
+              : null,
+          });
+        }
+      }
+    }
+
+    return {
+      now,
+      destination,
+      deadline,
+      deadlineMs,
+      timeZone: destinationLocation?.timeZone ?? null,
+      requiredQuantity,
+      match,
+      rates,
+      inputs,
+      companyId: scope.companyId,
+      currencyCode: input.currencyCode,
+      singleBatchOnly: item.singleBatchOnly,
+    };
+  }
+
+  private async evaluate(
+    snapshot: Awaited<
+      ReturnType<TransferPurchaseOptimizationService['prepare']>
+    >,
+    routes: Map<string, Route | null>,
+    overrides: SimulationOverrides = {},
+  ) {
+    const { now, destination, rates, companyId, match } = snapshot;
+    const requiredQuantity =
+      overrides.requiredQuantity === undefined
+        ? snapshot.requiredQuantity
+        : new Prisma.Decimal(overrides.requiredQuantity);
+    const deadline = overrides.deadline ?? snapshot.deadline;
+    const deadlineMs =
+      overrides.deadline === undefined
+        ? snapshot.deadlineMs
+        : deadlineInstant(
+            overrides.deadline,
+            destination ? snapshot.timeZone : null,
+          );
+    if (overrides.deadline !== undefined && deadlineMs === null)
+      throw new BadRequestException('Scenario deadline cannot be verified');
+    const warnings: { id?: string; code: string }[] = [];
+    if (!destination) warnings.push({ code: 'DESTINATION_UNVERIFIED' });
+    if (deadlineMs === null) warnings.push({ code: 'DEADLINE_UNVERIFIED' });
+    if (!match && requiredQuantity.gt(0))
+      warnings.push({ code: 'MATCHING_RESULT_UNAVAILABLE' });
+    const candidates: Candidate[] = [];
+    const pins: StoredMapCandidate[] = [];
+    const changes = new Map<string, SourceOverride>();
+    for (const change of overrides.sources ?? []) {
+      if (changes.has(change.sourceId))
+        throw new BadRequestException('Duplicate source override');
+      const matches = snapshot.inputs.filter(
+        (source) => source.id === change.sourceId,
+      );
+      const source = matches[0];
+      if (
+        matches.length !== 1 ||
+        !source ||
+        !verifiedPoint(source.origin, companyId, now)
+      )
+        throw new BadRequestException('Scenario source is unavailable');
+      const {
+        exclude,
+        maxQuantity,
+        unitPrice,
+        readyAt,
+        fixedChargePerTrip,
+        chargePerKilometer,
+      } = change;
+      if (
+        exclude === true &&
+        [
+          maxQuantity,
+          unitPrice,
+          readyAt,
+          fixedChargePerTrip,
+          chargePerKilometer,
+        ].some((value) => value !== undefined)
+      )
+        throw new BadRequestException('Excluded sources cannot be modified');
+      if (
+        Object.values({
+          exclude,
+          maxQuantity,
+          unitPrice,
+          readyAt,
+          fixedChargePerTrip,
+          chargePerKilometer,
+        }).every((value) => value === undefined)
+      )
+        throw new BadRequestException('Source override has no changes');
+      if (
+        maxQuantity !== undefined &&
+        new Prisma.Decimal(maxQuantity).gt(
+          Prisma.Decimal.max(zero, source.maximum),
+        )
+      )
+        throw new BadRequestException(
+          'Scenario quantity cannot increase source availability',
+        );
+      if (
+        (unitPrice !== undefined || readyAt !== undefined) &&
+        !source.quotation
+      )
+        throw new BadRequestException(
+          'Price and readiness overrides require a purchase source',
+        );
+      if (
+        source.quotation?.deliveryIncludesTransport &&
+        (fixedChargePerTrip !== undefined || chargePerKilometer !== undefined)
+      )
+        throw new BadRequestException(
+          'Quotation already includes transportation',
+        );
+      if (
+        readyAt !== undefined &&
+        (!source.quotation ||
+          !Number.isFinite(+new Date(readyAt)) ||
+          +new Date(readyAt) >= +source.quotation.dispatchOverrideUntil)
+      )
+        throw new BadRequestException(
+          'Scenario readiness exceeds the quotation or commitment window',
+        );
+      changes.set(change.sourceId, change);
+    }
+    if (requiredQuantity.gt(0) && destination && deadlineMs !== null) {
+      const add = async (data: SourceInput) => {
+        const origin = verifiedPoint(data.origin, companyId, now);
         if (!origin || !data.origin) {
           warnings.push({ id: data.id, code: 'ORIGIN_UNVERIFIED' });
           return;
@@ -480,6 +908,7 @@ export class TransferPurchaseOptimizationService {
           siteId: data.sourceScope?.siteId ?? null,
         };
         pins.push(pin);
+        const change = changes.get(data.id);
         const exclude = (
           reasonCode: string,
           status: MapCandidate['status'] = 'UNVERIFIED',
@@ -487,6 +916,10 @@ export class TransferPurchaseOptimizationService {
           pin.status = status;
           pin.reasonCode = reasonCode;
         };
+        if (change?.exclude) {
+          exclude('SCENARIO_SOURCE_EXCLUDED', 'EXCLUDED');
+          return;
+        }
         if (data.exclusionReason) {
           exclude(
             data.exclusionReason,
@@ -498,7 +931,14 @@ export class TransferPurchaseOptimizationService {
             warnings.push({ id: data.id, code: data.exclusionReason });
           return;
         }
-        const dispatchAt = new Date(Math.max(+now, +data.readyAt));
+        const dispatchAt = new Date(
+          Math.max(
+            +now,
+            +(change?.readyAt === undefined
+              ? data.readyAt
+              : new Date(change.readyAt)),
+          ),
+        );
         const valid = rates.filter(
           (rate) =>
             (!rate.originId || rate.originId === data.origin?.id) &&
@@ -572,12 +1012,32 @@ export class TransferPurchaseOptimizationService {
           return;
         }
         if (arrivalMs > deadlineMs) exclude('MISSES_DEADLINE', 'EXCLUDED');
-        const purchase = quote?.unitPrice ?? zero;
-        const transport = fixed.plus(
-          distanceRate.times(route.distanceMeters).div(1000),
+        const purchase =
+          change?.unitPrice === undefined
+            ? (quote?.unitPrice ?? zero)
+            : new Prisma.Decimal(change.unitPrice);
+        const effectiveFixed =
+          change?.fixedChargePerTrip === undefined
+            ? fixed
+            : new Prisma.Decimal(change.fixedChargePerTrip);
+        const effectiveRate =
+          change?.chargePerKilometer === undefined
+            ? distanceRate
+            : new Prisma.Decimal(change.chargePerKilometer);
+        const transport = effectiveFixed.plus(
+          effectiveRate.times(route.distanceMeters).div(1000),
         );
         // Quote fees are per commitment. Model a quoted shipment as one trip up to its vehicle capacity.
-        const maximum = Prisma.Decimal.min(data.maximum, rate.capacityQuantity);
+        const maximum = Prisma.Decimal.min(
+          change?.maxQuantity === undefined
+            ? data.maximum
+            : new Prisma.Decimal(change.maxQuantity),
+          rate.capacityQuantity,
+        );
+        if (maximum.isZero() && change?.maxQuantity !== undefined) {
+          exclude('NO_TRANSFERABLE_QUANTITY', 'EXCLUDED');
+          return;
+        }
         if (maximum.lt(data.minimum))
           exclude('BELOW_MINIMUM_QUANTITY', 'EXCLUDED');
         const fixedHandling = quote?.handlingFee ?? zero;
@@ -601,187 +1061,14 @@ export class TransferPurchaseOptimizationService {
         });
       };
 
-      const eligible = new Map<string, Decimal>();
-      for (const candidate of match?.matchCandidates ?? []) {
-        const previous = eligible.get(candidate.inventoryStockId);
-        eligible.set(
-          candidate.inventoryStockId,
-          previous
-            ? Prisma.Decimal.max(previous, candidate.eligibleQuantity)
-            : candidate.eligibleQuantity,
-        );
-      }
-      const stocks = await this.prisma.inventoryStock.findMany({
-        where: {
-          id: { in: [...eligible.keys()] },
-          batch: { materialId: item.materialId },
-          location: {
-            companyId: scope.companyId,
-            isActive: true,
-            OR: [{ siteId: null }, { siteId: { not: request.siteId } }],
-          },
-        },
-        include: {
-          batch: true,
-          location: {
-            include: {
-              site: { include: { project: true } },
-              warehouse: { include: { project: true } },
-              fulfillmentLocation: true,
-            },
-          },
-          projectAllocations: true,
-          reservations: {
-            where: {
-              status: 'ACTIVE',
-              projectAllocationId: null,
-              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-            },
-          },
-        },
-        orderBy: { id: 'asc' },
-      });
-      for (const stock of stocks) {
-        const { site, warehouse, fulfillmentLocation } = stock.location;
-        if (
-          (!site && !warehouse) ||
-          (site && warehouse) ||
-          (site &&
-            (site.status !== 'ACTIVE' ||
-              site.project.companyId !== scope.companyId)) ||
-          (warehouse &&
-            (!warehouse.isActive ||
-              warehouse.companyId !== scope.companyId ||
-              (warehouse.project &&
-                warehouse.project.companyId !== scope.companyId)))
-        )
-          continue;
-        if (
-          !(await this.canUseSource(userId, {
-            companyId: scope.companyId,
-            projectId:
-              site?.projectId ??
-              (warehouse?.warehouseType === 'PROJECT'
-                ? warehouse.projectId
-                : undefined) ??
-              undefined,
-            siteId: site?.id,
-          }))
-        )
-          continue;
-        const available = [
-          ...stock.projectAllocations,
-          ...stock.reservations,
-        ].reduce(
-          (quantity, hold) => quantity.minus(hold.quantity),
-          stock.usableQuantity,
-        );
-        const maximum = Prisma.Decimal.min(
-          available,
-          eligible.get(stock.id) ?? zero,
-        );
-        await add({
-          id: stock.id,
-          kind: 'TRANSFER',
-          exclusionReason: maximum.lte(0)
-            ? 'NO_TRANSFERABLE_QUANTITY'
-            : undefined,
-          maximum,
-          minimum: zero,
-          batch: stock.batchId,
-          readyAt: now,
-          sourceScope: {
-            companyId: scope.companyId,
-            projectId:
-              site?.projectId ??
-              (warehouse?.warehouseType === 'PROJECT'
-                ? warehouse.projectId
-                : undefined) ??
-              undefined,
-            siteId: site?.id,
-          },
-          expiresAt: stock.batch.expiresAt,
-          origin:
-            fulfillmentLocation &&
-            (!fulfillmentLocation.siteId ||
-              fulfillmentLocation.siteId === site?.id) &&
-            (!fulfillmentLocation.warehouseId ||
-              fulfillmentLocation.warehouseId === warehouse?.id) &&
-            !fulfillmentLocation.supplierId
-              ? fulfillmentLocation
-              : null,
-        });
-      }
-
-      if (await this.canUseSource(userId, { companyId: scope.companyId })) {
-        const commitments =
-          await this.prisma.supplierQuantityCommitment.findMany({
-            where: {
-              remainingQuantity: { gt: 0 },
-              confirmedAt: { lte: now },
-              expiresAt: { gt: now },
-              revokedAt: null,
-              quotation: {
-                approvedAt: { lte: now },
-                approvedById: { not: null },
-                revokedAt: null,
-                validFrom: { lte: now },
-                validUntil: { gt: now },
-                unit: item.unit,
-                offer: {
-                  isActive: true,
-                  materialId: item.materialId,
-                  supplier: { companyId: scope.companyId, status: 'ACTIVE' },
-                },
-              },
-            },
-            include: {
-              quotation: { include: { dispatchLocation: true, offer: true } },
-            },
-            orderBy: { id: 'asc' },
-          });
-        for (const commitment of commitments) {
-          const quote = commitment.quotation;
-          if (
-            quote.dispatchLocation.supplierId !== quote.offer.supplierId ||
-            quote.dispatchLocation.siteId ||
-            quote.dispatchLocation.warehouseId ||
-            quote.dispatchLocation.inventoryLocationId ||
-            quote.unitPrice.lt(0) ||
-            commitment.remainingQuantity.gt(commitment.confirmedQuantity)
-          )
-            continue;
-          await add({
-            id: commitment.id,
-            kind: 'PURCHASE',
-            exclusionReason:
-              item.technicalRequirements &&
-              Object.keys(item.technicalRequirements).length
-                ? 'QUOTATION_TECHNICAL_ELIGIBILITY_UNVERIFIED'
-                : quote.currencyCode !== input.currencyCode
-                  ? 'CURRENCY_INCOMPARABLE'
-                  : undefined,
-            maximum: commitment.remainingQuantity,
-            minimum: Prisma.Decimal.max(
-              quote.minimumQuantity,
-              quote.offer.minimumOrderQuantity,
-            ),
-            origin: quote.dispatchLocation,
-            readyAt: commitment.readyAt,
-            quotation: quote,
-            batch: commitment.supplierBatchRef
-              ? quote.offer.supplierId + ':' + commitment.supplierBatchRef
-              : null,
-          });
-        }
-      }
+      for (const source of snapshot.inputs) await add(source);
     }
 
     const result = optimize(
       candidates,
       requiredQuantity,
       deadlineMs ?? -Infinity,
-      item.singleBatchOnly,
+      snapshot.singleBatchOnly,
     );
     const byId = new Map(
       candidates.map((candidate) => [candidate.id, candidate]),
@@ -863,12 +1150,12 @@ export class TransferPurchaseOptimizationService {
         : result.limited
           ? 'LIMIT'
           : 'EXHAUSTED',
-      currencyCode: input.currencyCode,
+      currencyCode: snapshot.currencyCode,
       destination,
       requiredQuantity: requiredQuantity.toString(),
       deadline: {
         input: deadline ?? null,
-        timeZone: destinationLocation?.timeZone ?? null,
+        timeZone: snapshot.timeZone,
         utc: deadlineMs === null ? null : new Date(deadlineMs).toISOString(),
       },
       recommendedCategory:
@@ -897,54 +1184,6 @@ export class TransferPurchaseOptimizationService {
         shipments,
       })),
     };
-    const run = await this.prisma.optimizationRun.create({
-      data: {
-        companyId: scope.companyId,
-        requestItemId,
-        matchResultId: match?.id,
-        algorithmVersion: 'bounded-exact-v1',
-        status: 'COMPLETED',
-        objective: 'MINIMUM_COST',
-        currencyCode: input.currencyCode,
-        startedAt: now,
-        completedAt: new Date(),
-        parameters: { ...response, mapCandidates: pins },
-        optimizationOptions: {
-          create: plans.map(({ category, plan, shipments }, index) => ({
-            optionType:
-              category === 'PARTIAL'
-                ? new Set(shipments.map((line) => line.kind)).size === 2
-                  ? 'MIXED'
-                  : shipments[0].kind
-                : (category as 'TRANSFER' | 'PURCHASE' | 'MIXED'),
-            rank: index + 1,
-            totalCost: plan.cost.toDecimalPlaces(2),
-            isRecommended: plan === result.recommended,
-            coveredQuantity: plan.quantity,
-            remainingQuantity: requiredQuantity.minus(plan.quantity),
-            transportCost: shipments
-              .reduce((total, line) => total.plus(line.costs.transport), zero)
-              .toDecimalPlaces(2),
-            purchaseCost: shipments
-              .reduce((total, line) => total.plus(line.costs.purchase), zero)
-              .toDecimalPlaces(2),
-            sourceLines: {
-              create: plan.allocations.map(({ source, quantity }) => ({
-                sourceType:
-                  source.kind === 'TRANSFER' ? 'INVENTORY' : 'SUPPLIER_OFFER',
-                inventoryStockId:
-                  source.kind === 'TRANSFER' ? source.id : undefined,
-                supplierMaterialOfferId: byId.get(source.id)?.offerId,
-                supplierCommitmentId:
-                  source.kind === 'PURCHASE' ? source.id : undefined,
-                quantity,
-                estimatedUnitCost: source.unitCost.toDecimalPlaces(2),
-              })),
-            },
-          })),
-        },
-      },
-    });
-    return { runId: run.id, ...response };
+    return { response, plans, pins, byId, result, requiredQuantity };
   }
 }

@@ -5,6 +5,8 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 
+import type { Prisma } from '../generated/prisma/client.js';
+
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export type PermissionScope = {
@@ -23,6 +25,7 @@ export class AuthorizationService {
     userId: string,
     permissionCode: string,
     scope: PermissionScope,
+    db: Pick<Prisma.TransactionClient, 'companyMember'> = this.prisma,
   ): Promise<void> {
     if (!userId) {
       throw new UnauthorizedException(
@@ -37,7 +40,7 @@ export class AuthorizationService {
     }
 
     const membership =
-      await this.prisma.companyMember.findUnique({
+      await db.companyMember.findUnique({
         where: {
           companyId_userId: {
             companyId: scope.companyId,
