@@ -141,6 +141,41 @@ export class TransferLogisticsService
     private readonly notifications: NotificationsService,
   ) {}
 
+  private async resolveVerifiedRoute(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    source: Location,
+    destinationSite: { id: string; latitude: Prisma.Decimal | null; longitude: Prisma.Decimal | null },
+  ) {
+    const verified = {
+      companyId,
+      verifiedAt: { not: null },
+      verifiedById: { not: null },
+      revokedAt: null,
+    };
+    const [origin, destination] = await Promise.all([
+      tx.fulfillmentLocation.findFirst({
+        where: {
+          ...verified,
+          OR: [
+            ...(source.siteId ? [{ siteId: source.siteId }] : []),
+            ...(source.warehouseId ? [{ warehouseId: source.warehouseId }] : []),
+            { inventoryLocationId: source.id },
+          ],
+        },
+        select: { latitude: true, longitude: true },
+      }),
+      tx.fulfillmentLocation.findFirst({
+        where: { ...verified, siteId: destinationSite.id },
+        select: { latitude: true, longitude: true },
+      }),
+    ]);
+    return this.routes.resolve(
+      origin ?? source.site ?? source.warehouse,
+      destination ?? destinationSite,
+    );
+  }
+
   private grants(
     actor: string,
     tx: Prisma.TransactionClient,
@@ -352,10 +387,7 @@ export class TransferLogisticsService
                 quantity: row.quantity,
                 batchCode: batch.batchCode,
                 confirmed: !!row.matchConfirmationId,
-                route: await this.routes.resolve(
-                  location.site ?? location.warehouse,
-                  site,
-                ),
+                route: await this.resolveVerifiedRoute(tx, companyId, location, site),
                 expiresAt:
                   [row.expiresAt, batch.expiresAt]
                     .filter((date): date is Date => !!date)
@@ -510,10 +542,7 @@ export class TransferLogisticsService
         throw new ForbiddenException(
           'Demo simulation is unavailable for these scopes',
         );
-      const route = await this.routes.resolve(
-        location.site ?? location.warehouse,
-        site,
-      );
+      const route = await this.resolveVerifiedRoute(tx, companyId, location, site);
       const transfer = await tx.transfer.create({
         data: {
           companyId,

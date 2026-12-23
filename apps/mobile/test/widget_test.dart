@@ -1,30 +1,144 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:rebuild_mobile/main.dart';
 
+class _MemoryStore implements SecureSessionStore {
+  String? value;
+  @override
+  Future<String?> read() async => value;
+  @override
+  Future<void> write(String next) async {
+    value = next;
+  }
+
+  @override
+  Future<void> clear() async {
+    value = null;
+  }
+}
+
+class _Transport implements ApiTransport {
+  final Map<String, ApiResponse> responses = {};
+  final List<String> calls = [];
+  @override
+  Future<ApiResponse> send(
+    Uri uri,
+    String method,
+    Map<String, String> headers,
+    String? body,
+  ) async {
+    calls.add('$method ${uri.path}');
+    return responses['$method ${uri.path}'] ??
+        const ApiResponse(404, '{"message":"Not found"}');
+  }
+}
+
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('invalid login is reported without opening a workspace', (
+    tester,
+  ) async {
+    final transport = _Transport()
+      ..responses['POST /auth/login'] = const ApiResponse(
+        401,
+        '{"message":"Invalid credentials"}',
+      );
+    final api = RebuildApi(
+      store: _MemoryStore(),
+      transport: transport,
+      baseUrl: 'http://10.0.2.2:3004',
+    );
+    await tester.pumpWidget(RebuildApp(api: api));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'bad@example.invalid');
+    await tester.enterText(find.byType(TextField).at(1), 'wrong');
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.text('Invalid credentials'), findsOneWidget);
+    expect(find.text('Projects'), findsNothing);
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  testWidgets(
+    'only authorized destinations appear and live project data is shown',
+    (tester) async {
+      final transport = _Transport()
+        ..responses['POST /auth/login'] = const ApiResponse(
+          201,
+          '{"accessToken":"token","expiresIn":900,"user":{"id":"u","email":"pm@example.invalid","firstName":"Demo","lastName":"PM"}}',
+        )
+        ..responses['GET /auth/workspaces'] = const ApiResponse(
+          200,
+          '{"workspaces":["projects","inventory"],"grants":[{"code":"projects.read","companyId":"c","projectId":"p"},{"code":"sites.read","companyId":"c","projectId":"p"}]}',
+        )
+        ..responses['GET /projects'] = const ApiResponse(
+          200,
+          '{"items":[{"id":"p","name":"Tower Project","code":"DEMO-TOWER","status":"ACTIVE"}],"total":1}',
+        );
+      final api = RebuildApi(
+        store: _MemoryStore(),
+        transport: transport,
+        baseUrl: 'http://10.0.2.2:3004',
+      );
+      await tester.pumpWidget(RebuildApp(api: api));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField).at(0),
+        'pm@example.invalid',
+      );
+      await tester.enterText(find.byType(TextField).at(1), 'test-password');
+      await tester.tap(find.text('Sign in'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tower Project'), findsOneWidget);
+      expect(find.text('Driver'), findsNothing);
+      expect(find.text('Scan'), findsNothing);
+      expect(find.byIcon(Icons.location_on_outlined), findsOneWidget);
+      await tester.tap(find.byTooltip('Account'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Workspaces: projects, inventory'),
+        findsOneWidget,
+      );
+    },
+  );
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('driver can only start an assigned ready shipment', (
+    tester,
+  ) async {
+    final transport = _Transport()
+      ..responses['POST /auth/login'] = const ApiResponse(
+        200,
+        '{"accessToken":"driver-token","expiresIn":900,"user":{"id":"driver","email":"driver@example.invalid"}}',
+      )
+      ..responses['GET /auth/workspaces'] = const ApiResponse(
+        200,
+        '{"workspaces":["driver"],"grants":[{"code":"transfer.drive","companyId":"c","projectId":"p"}]}',
+      )
+      ..responses['GET /transfer-logistics/driver/shipments'] =
+          const ApiResponse(
+            200,
+            '[{"id":"transfer-1","reference":"SYN-TRANSFER","status":"READY_TO_DISPATCH","source":{"name":"Tower warehouse"},"destination":{"name":"Commercial site"}}]',
+          )
+      ..responses['POST /transfer-logistics/driver/shipments/transfer-1/start'] =
+          const ApiResponse(201, '{"status":"IN_TRANSIT"}');
+    final api = RebuildApi(
+      store: _MemoryStore(),
+      transport: transport,
+      baseUrl: 'http://10.0.2.2:3004',
+    );
+    await tester.pumpWidget(RebuildApp(api: api));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField).at(0),
+      'driver@example.invalid',
+    );
+    await tester.enterText(find.byType(TextField).at(1), 'test-password');
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.text('SYN-TRANSFER'), findsOneWidget);
+    await tester.tap(find.text('Start trip'));
+    await tester.pumpAndSettle();
+    expect(
+      transport.calls,
+      contains('POST /transfer-logistics/driver/shipments/transfer-1/start'),
+    );
   });
 }

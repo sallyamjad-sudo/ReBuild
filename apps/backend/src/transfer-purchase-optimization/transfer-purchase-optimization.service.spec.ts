@@ -350,6 +350,13 @@ describe('optimization input and persistence adapters', () => {
       { ...rate, id: 'future-rate', effectiveFrom: readyAt },
     ]);
     const result = await run();
+    expect(findRates).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        approvedAt: { lte: expect.any(Date) },
+        approvedById: { not: null },
+        revokedAt: null,
+      }),
+    }));
     expect(result.plans[0].shipments).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

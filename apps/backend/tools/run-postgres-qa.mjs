@@ -4,10 +4,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const backend = fileURLToPath(new URL('../', import.meta.url));
-const container = 'rebuild-qa-v2-a01eb2658845';
+const container = 'rebuild-qa-v2-b148e6acb629';
 const expectedPort = '51994';
 const role = 'rebuild_qa_app';
-const volume = 'rebuild-qa-v2-a01eb2658845-data';
+const volume = 'rebuild-qa-v2-b148e6acb629-data';
 const line = readFileSync(new URL('../.env.qa-local', import.meta.url), 'utf8')
   .split(/\r?\n/)
   .find((value) => value.startsWith('DATABASE_URL='));

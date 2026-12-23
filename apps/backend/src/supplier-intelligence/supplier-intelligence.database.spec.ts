@@ -7,6 +7,7 @@ import { AuthorizationService } from '../auth/authorization.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SupplierIntelligenceService } from './supplier-intelligence.service.js';
+import { FulfillmentConfigurationService } from '../transfer-purchase-optimization/fulfillment-configuration.service.js';
 import { requireQaDatabaseUrl, verifyQaDatabaseIdentity } from '../../test/qa-database-safety.js';
 
 const integration =
@@ -38,6 +39,49 @@ async function snapshot(db: Prisma.TransactionClient) {
       return { table, ...row };
     }),
   );
+}
+
+function serviceClient(tx: Prisma.TransactionClient, failAuditAction?: string) {
+  const callbackClient = failAuditAction
+    ? new Proxy(tx, {
+        get(target, property, receiver) {
+          if (property === 'auditLog') {
+            const audit = Reflect.get(target, property, receiver) as object;
+            return new Proxy(audit, {
+              get(delegate, method, delegateReceiver) {
+                if (method !== 'create') return Reflect.get(delegate, method, delegateReceiver);
+                const original = Reflect.get(delegate, method, delegateReceiver) as (args: { data: { action?: string } }) => Promise<unknown>;
+                return (args: { data: { action?: string } }) => {
+                  if (args.data.action === failAuditAction)
+                    throw new Error(`Synthetic audit failure for ${failAuditAction}`);
+                  return original(args);
+                };
+              },
+            });
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      })
+    : tx;
+  return new Proxy(tx as object, {
+    get(target, property, receiver) {
+      if (property === '$transaction') {
+        return async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+          await tx.$executeRawUnsafe('SAVEPOINT rebuild_service_call');
+          try {
+            const result = await callback(callbackClient);
+            await tx.$executeRawUnsafe('RELEASE SAVEPOINT rebuild_service_call');
+            return result;
+          } catch (error) {
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT rebuild_service_call');
+            await tx.$executeRawUnsafe('RELEASE SAVEPOINT rebuild_service_call');
+            throw error;
+          }
+        };
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  }) as unknown as PrismaService;
 }
 
 async function fixture(tx: Prisma.TransactionClient) {
@@ -501,6 +545,125 @@ integration(
           expect(
             await db.company.count({ where: { name: { startsWith: tag } } }),
           ).toBe(0);
+      }
+    } finally {
+      await db.$disconnect();
+    }
+  },
+  45_000,
+);
+
+integration(
+  'enforces quotation and fulfillment maker-checker scopes and rolls back audit failures',
+  async () => {
+    const url = requireQaDatabaseUrl();
+    if (process.env.DATABASE_URL !== url)
+      throw new Error('Configuration approval tests require the explicit isolated QA URL');
+    const db = new PrismaService(new ConfigService({ DATABASE_URL: url }));
+    await verifyQaDatabaseIdentity(db);
+    try {
+      const before = await snapshot(db);
+      const rollback = new Error('Roll back synthetic configuration approval fixtures');
+      let tag: string | undefined;
+      try {
+        await db.$transaction(async (tx) => {
+          const f = await fixture(tx);
+          tag = f.tag;
+          const maker = await tx.user.create({ data: { email: `${f.tag.toLowerCase()}-maker@example.invalid`, passwordHash: 'synthetic-no-login', firstName: 'Synthetic', lastName: 'Maker', status: 'ACTIVE' } });
+          const checker = await tx.user.create({ data: { email: `${f.tag.toLowerCase()}-checker@example.invalid`, passwordHash: 'synthetic-no-login', firstName: 'Synthetic', lastName: 'Checker', status: 'ACTIVE' } });
+          async function assign(userId: string, codes: string[], scopeType: 'COMPANY' | 'PROJECT' | 'SITE', projectId: string | null, siteId: string | null) {
+            const member = await tx.companyMember.create({ data: { companyId: f.owner.id, userId, status: 'ACTIVE' } });
+            const role = await tx.role.create({ data: { companyId: f.owner.id, name: `${f.tag}-${userId}`, code: `${f.tag}-${userId}` } });
+            for (const code of codes) {
+              const permission = await tx.permission.upsert({ where: { code }, update: {}, create: { code, resource: code.split('.')[0]!, action: code.split('.')[1]! } });
+              await tx.rolePermission.create({ data: { roleId: role.id, permissionId: permission.id } });
+            }
+            await tx.roleAssignment.create({ data: { companyMemberId: member.id, roleId: role.id, scopeType, projectId, siteId, assignedById: userId, assignedAt: new Date(), isActive: true } });
+          }
+          await assign(maker.id, ['supplier_quotation.create', 'supplier_quotation.approve', 'fulfillment.rate.create', 'fulfillment.rate.approve'], 'COMPANY', null, null);
+          await assign(checker.id, ['supplier_quotation.approve', 'fulfillment.rate.approve'], 'COMPANY', null, null);
+
+          const siteOne = await tx.site.create({ data: { projectId: f.visible.id, name: `${f.tag}-site-1`, address: 'Synthetic integration site', status: 'ACTIVE' } });
+          const siteTwo = await tx.site.create({ data: { projectId: f.visible.id, name: `${f.tag}-site-2`, address: 'Synthetic integration site', status: 'ACTIVE' } });
+          const hiddenSite = await tx.site.create({ data: { projectId: f.hidden.id, name: `${f.tag}-site-hidden`, address: 'Synthetic integration site', status: 'ACTIVE' } });
+          const verifier = await tx.user.create({ data: { email: `${f.tag.toLowerCase()}-verifier@example.invalid`, passwordHash: 'synthetic-no-login', firstName: 'Synthetic', lastName: 'Verifier', status: 'ACTIVE' } });
+          await assign(verifier.id, ['fulfillment.location.verify'], 'PROJECT', f.visible.id, null);
+          const siteOperator = await tx.user.create({ data: { email: `${f.tag.toLowerCase()}-site-operator@example.invalid`, passwordHash: 'synthetic-no-login', firstName: 'Synthetic', lastName: 'SiteOperator', status: 'ACTIVE' } });
+          await assign(siteOperator.id, ['fulfillment.location.verify'], 'SITE', null, siteOne.id);
+
+          const client = serviceClient(tx);
+          const auth = new AuthorizationService(client);
+          const quotations = new SupplierIntelligenceService(client, auth);
+          const config = new FulfillmentConfigurationService(client, auth);
+          const firstLocation = await config.verifyLocation(verifier.id, f.owner.id, { siteId: siteOne.id, latitude: '24.700001', longitude: '46.600001' });
+          const secondLocation = await config.verifyLocation(verifier.id, f.owner.id, { siteId: siteTwo.id, latitude: '24.700002', longitude: '46.600002' });
+          await expect(config.verifyLocation(verifier.id, f.owner.id, { siteId: hiddenSite.id, latitude: '24.700003', longitude: '46.600003' })).rejects.toMatchObject({ status: 403 });
+          await expect(config.verifyLocation(siteOperator.id, f.owner.id, { siteId: siteTwo.id, latitude: '24.700004', longitude: '46.600004' })).rejects.toMatchObject({ status: 403 });
+          await expect(config.verifyLocation(verifier.id, f.foreign.id, { siteId: siteOne.id, latitude: '24.700005', longitude: '46.600005' })).rejects.toMatchObject({ status: 404 });
+
+          const now = new Date();
+          const future = new Date(now.getTime() + 86_400_000);
+          const quoteInput = {
+            offerId: f.empty.offer.id, dispatchLocationId: '',
+            reference: `${f.tag}-quote-1`, currencyCode: 'USD', unit: 'kg',
+            unitPrice: '1.25', minimumQuantity: '0', handlingFee: '0', deliveryFee: '0',
+            deliveryIncludesTransport: true, validFrom: new Date(now.getTime() - 60_000).toISOString(), validUntil: future.toISOString(),
+          };
+          const supplierDispatch = await tx.fulfillmentLocation.create({ data: { companyId: f.owner.id, supplierId: f.empty.vendor.id, latitude: '24.700006', longitude: '46.600006', verifiedAt: now, verifiedById: maker.id } });
+          quoteInput.dispatchLocationId = supplierDispatch.id;
+          const quote = await quotations.createQuotation(maker.id, f.owner.id, quoteInput);
+          await tx.supplierQuantityCommitment.create({ data: { quotationId: quote.id, reference: `${f.tag}-commit-1`, confirmedQuantity: '5.001', remainingQuantity: '5.001', confirmedAt: now, readyAt: now, expiresAt: future } });
+          const compareInput = { materialId: f.material.id, requiredQuantity: '5.001', currencyCode: 'USD' };
+          const beforeApproval = await quotations.compare(f.companyUser, f.owner.id, compareInput);
+          expect(beforeApproval.candidates.flatMap((candidate) => candidate.quotations).map((candidate) => candidate.id)).not.toContain(quote.id);
+          await expect(quotations.approveQuotation(maker.id, f.owner.id, quote.id, 'self approval')).rejects.toMatchObject({ status: 403 });
+          await expect(quotations.approveQuotation(checker.id, f.foreign.id, quote.id, 'cross-company')).rejects.toMatchObject({ status: 403 });
+          await expect(quotations.approveQuotation(checker.id, f.owner.id, quote.id, 'approved synthetic quotation')).resolves.toMatchObject({ approvedById: checker.id });
+          await expect(quotations.approveQuotation(checker.id, f.owner.id, quote.id, 'repeated')).rejects.toMatchObject({ status: 409 });
+          const afterApproval = await quotations.compare(f.companyUser, f.owner.id, compareInput);
+          expect(afterApproval.candidates.flatMap((candidate) => candidate.quotations).map((candidate) => candidate.id)).toContain(quote.id);
+
+          const approvalFailureQuote = await quotations.createQuotation(maker.id, f.owner.id, { ...quoteInput, reference: `${f.tag}-quote-approval-failure` });
+          await tx.supplierQuantityCommitment.create({ data: { quotationId: approvalFailureQuote.id, reference: `${f.tag}-commit-approval-failure`, confirmedQuantity: '5.001', remainingQuantity: '5.001', confirmedAt: now, readyAt: now, expiresAt: future } });
+          const failQuoteApprovalClient = serviceClient(tx, 'SUPPLIER_QUOTATION_APPROVED');
+          const failQuoteApprovalService = new SupplierIntelligenceService(failQuoteApprovalClient, new AuthorizationService(failQuoteApprovalClient));
+          await expect(failQuoteApprovalService.approveQuotation(checker.id, f.owner.id, approvalFailureQuote.id, 'audit rollback')).rejects.toThrow('Synthetic audit failure');
+          expect(await tx.supplierQuotation.findUniqueOrThrow({ where: { id: approvalFailureQuote.id }, select: { approvedAt: true, approvedById: true } })).toEqual({ approvedAt: null, approvedById: null });
+
+          const createFailureClient = serviceClient(tx, 'SUPPLIER_QUOTATION_CREATED');
+          const createFailureService = new SupplierIntelligenceService(createFailureClient, new AuthorizationService(createFailureClient));
+          await expect(createFailureService.createQuotation(maker.id, f.owner.id, { ...quoteInput, reference: `${f.tag}-quote-create-failure` })).rejects.toThrow('Synthetic audit failure');
+          expect(await tx.supplierQuotation.count({ where: { reference: `${f.tag}-quote-create-failure` } })).toBe(0);
+
+          const rateInput = {
+            materialId: f.material.id, originId: firstLocation.id, destinationId: secondLocation.id,
+            vehicleProfile: 'truck', currencyCode: 'USD', capacityQuantity: '10', fixedChargePerTrip: '20',
+            handlingSeconds: 60, effectiveFrom: new Date(now.getTime() - 60_000).toISOString(), effectiveUntil: future.toISOString(),
+          };
+          await expect(config.createRate(maker.id, f.owner.id, { ...rateInput, capacityQuantity: '0' })).rejects.toMatchObject({ status: 400 });
+          await expect(config.createRate(maker.id, f.owner.id, { ...rateInput, originId: randomUUID() })).rejects.toMatchObject({ status: 409 });
+          const rate = await config.createRate(maker.id, f.owner.id, rateInput);
+          await expect(config.approveRate(maker.id, f.owner.id, rate.id, 'self approval')).rejects.toMatchObject({ status: 403 });
+          await expect(config.approveRate(checker.id, f.foreign.id, rate.id, 'cross-company')).rejects.toMatchObject({ status: 403 });
+          await expect(config.approveRate(checker.id, f.owner.id, rate.id, 'approved synthetic transport rate')).resolves.toMatchObject({ approvedById: checker.id });
+          await expect(config.createRate(maker.id, f.owner.id, rateInput)).rejects.toMatchObject({ status: 409 });
+          await expect(config.approveRate(checker.id, f.owner.id, rate.id, 'repeated')).rejects.toMatchObject({ status: 409 });
+
+          const failingRate = await config.createRate(maker.id, f.owner.id, { ...rateInput, vehicleProfile: 'van' });
+          const failApprovalClient = serviceClient(tx, 'FULFILLMENT_RATE_APPROVED');
+          const failApprovalService = new FulfillmentConfigurationService(failApprovalClient, new AuthorizationService(failApprovalClient));
+          await expect(failApprovalService.approveRate(checker.id, f.owner.id, failingRate.id, 'audit rollback')).rejects.toThrow('Synthetic audit failure');
+          expect((await tx.fulfillmentRate.findUniqueOrThrow({ where: { id: failingRate.id }, select: { approvedAt: true, approvedById: true } }))).toEqual({ approvedAt: null, approvedById: null });
+
+          await expect(config.createRate(maker.id, f.owner.id, { ...rateInput, effectiveFrom: new Date(now.getTime() - 172_800_000).toISOString(), effectiveUntil: new Date(now.getTime() - 86_400_000).toISOString() })).rejects.toMatchObject({ status: 400 });
+          await expect(quotations.compare(f.projectUser, f.owner.id, compareInput)).rejects.toMatchObject({ status: 403 });
+          throw rollback;
+        }, { timeout: 30_000 });
+      } catch (error) {
+        if (error !== rollback) throw error;
+      } finally {
+        expect(await snapshot(db)).toEqual(before);
+        if (tag) expect(await db.company.count({ where: { name: { startsWith: tag } } })).toBe(0);
       }
     } finally {
       await db.$disconnect();

@@ -1,172 +1,104 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import * as argon2 from 'argon2';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import {
+  assertDemoDatabaseTarget,
+  seedDemoAdministrators,
+  type DemoAdminCredentials,
+} from './seed-demo-accounts.js';
 
 const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error('DATABASE_URL is required');
 
-if (!databaseUrl) {
-  throw new Error('DATABASE_URL is required');
+assertDemoDatabaseTarget(databaseUrl, process.env.NODE_ENV);
+
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
+const accountFile = resolve(process.cwd(), '.env.demo-users.json');
+const accountProfiles = [
+  { email: 'jana@rebuild.demo', firstName: 'Jana', lastName: 'Mohammad' },
+  { email: 'sally@rebuild.demo', firstName: 'Sally', lastName: 'Amjad' },
+] as const;
+
+function loadCredentialsForMissingAccounts(missingEmails: readonly string[]) {
+  if (!missingEmails.length) return {};
+  if (!existsSync(accountFile))
+    throw new Error('Ignored local demo credentials are required to create missing administrators');
+
+  let configured: Record<string, DemoAdminCredentials>;
+  try {
+    configured = JSON.parse(readFileSync(accountFile, 'utf8')) as Record<
+      string,
+      DemoAdminCredentials
+    >;
+  } catch {
+    throw new Error('Ignored local demo credential configuration is invalid');
+  }
+  const credentials: Record<string, DemoAdminCredentials> = {};
+  for (const email of missingEmails) {
+    const candidate = configured[email];
+    if (
+      !candidate ||
+      candidate.email !== email ||
+      typeof candidate.password !== 'string' ||
+      candidate.password.length < 12
+    )
+      throw new Error(`Ignored local credentials are missing for ${email}`);
+    credentials[email] = candidate;
+  }
+  return credentials;
 }
-
-const url = new URL(databaseUrl);
-
-if (
-  process.env.NODE_ENV === 'production' ||
-  !['localhost', '127.0.0.1'].includes(url.hostname) ||
-  url.pathname !== '/rebuild_demo'
-) {
-  throw new Error('Demo seed requires a local rebuild_demo database');
-}
-
-const prisma = new PrismaClient({
-  adapter: new PrismaPg({
-    connectionString: databaseUrl,
-  }),
-});
-
-const accounts = [
-  {
-    email: 'jana@rebuild.demo',
-    password: 'RebuildDemo2026!',
-    firstName: 'Jana',
-    lastName: 'Mohammad',
-  },
-  {
-    email: 'sally@rebuild.demo',
-    password: 'SallyDemo2026!',
-    firstName: 'Sally',
-    lastName: 'Amjad',
-  },
-];
 
 async function main() {
+  const identity = await prisma.$queryRaw<
+    Array<{ database: string; role: string; is_superuser: boolean }>
+  >`SELECT current_database() AS database, current_user AS role,
+    (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_superuser`;
+  if (
+    identity[0]?.database !== 'rebuild_demo' ||
+    identity[0]?.role !== 'rebuild' ||
+    identity[0]?.is_superuser
+  ) {
+    throw new Error('Demo seed refused: PostgreSQL database role identity mismatch');
+  }
+
+  const existing = await prisma.user.findMany({
+    where: { email: { in: accountProfiles.map(({ email }) => email) } },
+    select: { email: true },
+  });
+  const existingEmails = new Set(existing.map(({ email }) => email));
+  const missingEmails = accountProfiles
+    .map(({ email }) => email)
+    .filter((email) => !existingEmails.has(email));
+  const credentials = loadCredentialsForMissingAccounts(missingEmails);
+
   await prisma.$transaction(async (tx) => {
-    const permissions = await tx.permission.findMany({
-      where: { isActive: true },
-    });
+    const permissions = await tx.permission.findMany({ where: { isActive: true }, select: { id: true } });
+    if (!permissions.length) throw new Error('Run the main permission seed first');
 
-    if (!permissions.length) {
-      throw new Error('Run the main permission seed first');
-    }
-
-    let company = await tx.company.findFirst({
-      where: { name: 'ReBuild Demo Company' },
-    });
-
+    let company = await tx.company.findFirst({ where: { name: 'ReBuild Demo Company' } });
     if (!company) {
       company = await tx.company.create({
-        data: {
-          name: 'ReBuild Demo Company',
-          status: 'ACTIVE',
-        },
+        data: { name: 'ReBuild Demo Company', status: 'ACTIVE' },
       });
     }
 
-    const role = await tx.role.upsert({
-      where: {
-        companyId_code: {
-          companyId: company.id,
-          code: 'DEMO_ADMIN',
-        },
-      },
-      update: { isActive: true },
-      create: {
-        companyId: company.id,
-        code: 'DEMO_ADMIN',
-        name: 'Demo Administrator',
-        isActive: true,
-      },
+    await seedDemoAdministrators(tx, {
+      companyId: company.id,
+      accountProfiles,
+      credentials,
+      permissions,
+      hashPassword: (password) => argon2.hash(password),
     });
-
-    await tx.rolePermission.createMany({
-      data: permissions.map((permission) => ({
-        roleId: role.id,
-        permissionId: permission.id,
-      })),
-      skipDuplicates: true,
-    });
-
-    for (const account of accounts) {
-      const passwordHash = await argon2.hash(account.password);
-
-      const user = await tx.user.upsert({
-        where: { email: account.email },
-        update: {
-          passwordHash,
-          status: 'ACTIVE',
-        },
-        create: {
-          email: account.email,
-          firstName: account.firstName,
-          lastName: account.lastName,
-          passwordHash,
-          status: 'ACTIVE',
-          emailVerifiedAt: new Date(),
-        },
-      });
-
-      const member = await tx.companyMember.upsert({
-        where: {
-          companyId_userId: {
-            companyId: company.id,
-            userId: user.id,
-          },
-        },
-        update: { status: 'ACTIVE' },
-        create: {
-          companyId: company.id,
-          userId: user.id,
-          status: 'ACTIVE',
-          joinedAt: new Date(),
-        },
-      });
-
-      const assignment = await tx.roleAssignment.findFirst({
-        where: {
-          companyMemberId: member.id,
-          roleId: role.id,
-          scopeType: 'COMPANY',
-          projectId: null,
-          siteId: null,
-        },
-      });
-
-      if (assignment) {
-        await tx.roleAssignment.update({
-          where: { id: assignment.id },
-          data: {
-            isActive: true,
-            expiresAt: null,
-          },
-        });
-      } else {
-        await tx.roleAssignment.create({
-          data: {
-            companyMemberId: member.id,
-            roleId: role.id,
-            scopeType: 'COMPANY',
-            assignedById: user.id,
-            assignedAt: new Date(),
-            isActive: true,
-          },
-        });
-      }
-
-      console.log(`Account ready: ${account.email}`);
-    }
-
-    console.log(`Permissions granted: ${permissions.length}`);
   });
-
-  console.log('Demo accounts created successfully.');
+  console.log('Demo administrator seed completed. Existing account credentials and assignments were preserved.');
 }
 
 main()
   .catch((error) => {
-    console.error(error);
+    console.error(error instanceof Error ? error.message : 'Demo seed failed');
     process.exitCode = 1;
   })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+  .finally(async () => prisma.$disconnect());

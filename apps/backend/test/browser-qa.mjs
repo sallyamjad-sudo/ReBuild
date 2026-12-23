@@ -19,7 +19,7 @@ const role = process.env.REBUILD_QA_DATABASE_ROLE;
 const port = process.env.REBUILD_QA_DATABASE_PORT;
 const container = process.env.REBUILD_QA_CONTAINER;
 const raw = process.env.REBUILD_QA_DATABASE_URL;
-if (process.env.RUN_BROWSER_QA !== '1' || database !== 'rebuild_qa_v2_browser' || role !== 'rebuild_qa_app' || port !== '51994' || container !== 'rebuild-qa-v2-a01eb2658845' || !raw || process.env.DATABASE_URL !== raw)
+if (process.env.RUN_BROWSER_QA !== '1' || database !== 'rebuild_qa_v2_browser' || role !== 'rebuild_qa_app' || port !== '51994' || container !== 'rebuild-qa-v2-b148e6acb629' || !raw || process.env.DATABASE_URL !== raw)
   throw new Error('Browser QA requires the fixed isolated Integration V2 database target');
 const parsed = new URL(raw);
 if (parsed.protocol !== 'postgresql:' || parsed.hostname !== '127.0.0.1' || parsed.port !== port || parsed.pathname !== `/${database}` || decodeURIComponent(parsed.username) !== role || !parsed.password)

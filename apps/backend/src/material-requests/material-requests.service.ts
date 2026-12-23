@@ -353,15 +353,19 @@ export class MaterialRequestsService {
         await Promise.all([
           tx.company.findUnique({
             where: { id: companyId },
+            select: { id: true },
           }),
           tx.project.findUnique({
             where: { id: projectId },
+            select: { id: true, companyId: true, status: true },
           }),
           tx.site.findUnique({
             where: { id: siteId },
+            select: { id: true, projectId: true, status: true },
           }),
           tx.user.findUnique({
             where: { id: requestedById },
+            select: { id: true, status: true },
           }),
         ]);
 

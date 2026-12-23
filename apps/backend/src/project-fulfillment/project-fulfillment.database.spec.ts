@@ -148,9 +148,10 @@ integration('Feature 7 on isolated PostgreSQL', () => {
         ['documents', ['read', 'write'], projectRole.id],
         [
           'procurement',
-          ['read', 'write', 'approve', 'order', 'issue', 'receive'],
+          ['read', 'write', 'approve', 'receive'],
           role.id,
         ],
+        ['procurement', ['order', 'issue'], projectRole.id],
         ['inventory_stock', ['create'], projectRole.id],
         ['stock_movement', ['create'], projectRole.id],
       ] as const) {
@@ -396,6 +397,12 @@ integration('Feature 7 on isolated PostgreSQL', () => {
     });
     const order = racedOrders.find((result) => result.status === 'fulfilled')!;
     if (order.status !== 'fulfilled') throw new Error('Expected one concurrent purchase order');
+    await expect(
+      procurement.createOrder(otherProjectId, userId, {
+        ...input,
+        orderNumber: prefix + '-unauthorized-project',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
     const racedTotal = await db.purchaseOrderItem.aggregate({
         where: { purchaseRequestItemId: input.purchaseRequestItemId },
         _sum: { orderedQuantity: true },
@@ -412,6 +419,9 @@ integration('Feature 7 on isolated PostgreSQL', () => {
     expect(winnerOrder.purchaseOrderItems[0].supplierCommitmentId).toBe(
       commitment.id,
     );
+    await expect(
+      procurement.transitionOrder(otherProjectId, winnerOrder.id, userId, 'ISSUED'),
+    ).rejects.toMatchObject({ status: 403 });
     await expect(
       procurement.createOrder(projectId, userId, {
         ...input,

@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import {
   requireQaDatabaseUrl,
   validateQaDatabaseTarget,
   type QaDatabaseTarget,
 } from './qa-database-safety.js';
 
+const syntheticNonOperationalPassword = `non-operational-test-${randomUUID()}`;
+const validQaUrl = new URL('postgresql://127.0.0.1:51994/rebuild_qa_v2?schema=public');
+validQaUrl.username = 'rebuild_qa_app';
+validQaUrl.password = syntheticNonOperationalPassword;
+
 const valid: QaDatabaseTarget = {
-  url: 'postgresql://rebuild_qa_app:synthetic@127.0.0.1:51994/rebuild_qa_v2?schema=public',
+  url: validQaUrl.toString(),
   database: 'rebuild_qa_v2',
   role: 'rebuild_qa_app',
   port: '51994',
-  container: 'rebuild-qa-v2-a01eb2658845',
+  container: 'rebuild-qa-v2-b148e6acb629',
 };
 
 describe('isolated PostgreSQL QA target validation', () => {

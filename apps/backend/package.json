@@ -67,5 +67,13 @@
   "overrides": {
     "effect": "3.22.6",
     "mysql2": "3.27.0"
+  },
+  "allowScripts": {
+    "@prisma/engines@7.10.1": true,
+    "argon2@0.45.2": true,
+    "esbuild@0.28.2": true,
+    "onnxruntime-node@1.30.0": true,
+    "prisma@7.10.1": true,
+    "protobufjs@7.6.6": true
   }
 }

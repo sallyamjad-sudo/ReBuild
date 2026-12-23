@@ -390,7 +390,6 @@ export class ProcurementService {
     const quantity = this.positive(input.quantity);
     return this.workflow.transaction(async (tx) => {
       await this.authorization.assertPermission(userId,'procurement.order',scope,tx);
-      await this.authorization.assertPermission(userId,'procurement.order',{companyId:scope.companyId},tx);
       const line = await this.approvedRequestLine(
         tx,
         scope,
@@ -471,7 +470,6 @@ export class ProcurementService {
     return this.workflow.transaction(async (tx) => {
       const code = status === 'ISSUED' ? 'procurement.issue' : 'procurement.order';
       await this.authorization.assertPermission(userId,code,scope,tx);
-      await this.authorization.assertPermission(userId,code,{companyId:scope.companyId},tx);
       const order = await tx.purchaseOrder.findFirst({
         where: { id, ...scope },
         include: { purchaseOrderItems: true },
@@ -697,11 +695,9 @@ export class ProcurementService {
     userId: string,
     permission: string,
   ) {
-    const scope = await this.workflow.scope(projectId, userId, permission);
-    await this.authorization.assertPermission(userId, permission, {
-      companyId: scope.companyId,
-    });
-    return scope;
+    // Orders are project-owned records. The company-wide assertion duplicated
+    // the project check and incorrectly required a second, broader grant.
+    return this.workflow.scope(projectId, userId, permission);
   }
 
   private async approvedRequestLine(
