@@ -1,3 +1,4 @@
+import { TransferPurchaseOptimizationModule } from './transfer-purchase-optimization/transfer-purchase-optimization.module.js';
 
 
 import { Module } from '@nestjs/common';
@@ -28,6 +29,7 @@ import { SurplusShortageModule } from './surplus-shortage-demand/surplus-shortag
       isGlobal: true,
     }),
     SurplusShortageModule,
+    TransferPurchaseOptimizationModule,
     PrismaModule,
     AuthModule,
     CompaniesModule,
