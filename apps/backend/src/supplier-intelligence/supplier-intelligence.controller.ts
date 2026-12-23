@@ -8,7 +8,7 @@
   Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { CompareSuppliersDto } from './supplier-intelligence.dto.js';
+import { ApproveSupplierQuotationDto, CompareSuppliersDto, CreateSupplierQuotationDto } from './supplier-intelligence.dto.js';
 import { SupplierIntelligenceService } from './supplier-intelligence.service.js';
 
 type AuthenticatedRequest = Request & { user: { id: string } };
@@ -24,6 +24,25 @@ export class SupplierIntelligenceController {
     @Body() input: CompareSuppliersDto,
   ) {
     return this.intelligence.compare(req.user.id, companyId, input);
+  }
+
+  @Post('companies/:companyId/supplier-intelligence/quotations')
+  createQuotation(
+    @Param('companyId', ParseUUIDPipe) companyId: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() input: CreateSupplierQuotationDto,
+  ) {
+    return this.intelligence.createQuotation(req.user.id, companyId, input);
+  }
+
+  @Post('companies/:companyId/supplier-intelligence/quotations/:id/approve')
+  approveQuotation(
+    @Param('companyId', ParseUUIDPipe) companyId: string,
+    @Param('id', ParseUUIDPipe) quotationId: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() input: ApproveSupplierQuotationDto,
+  ) {
+    return this.intelligence.approveQuotation(req.user.id, companyId, quotationId, input.reason);
   }
 
   @Get('projects/:projectId/suppliers/:supplierId/scorecard')

@@ -133,6 +133,20 @@ test('approval carries active step and cannot be issued by a read grant', () => 
   assert.equal(req.method, 'PATCH')
   assert.deepEqual(JSON.parse(req.body), { status: 'APPROVED', stepId: id })
 })
+test('project scoped procurement order permission exposes order preparation only in its project', () => {
+  const grants = [{ ...grant('procurement.order'), projectId: scope.projectId }]
+  assert.ok(
+    model.actions('procurement', grants, scope).some(
+      (action) => action.title === 'Prepare order',
+    ),
+  )
+  assert.equal(
+    model.actions('procurement', grants, { ...scope, projectId: 'other-project' }).some(
+      (action) => action.title === 'Prepare order',
+    ),
+    false,
+  )
+})
 test('receipt requires all grants and retains retry identity and separate conditions', () => {
   assert.deepEqual(actions('procurement', 'procurement.receive'), [])
   const [a] = actions(

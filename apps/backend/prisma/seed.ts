@@ -31,6 +31,11 @@ const permissions = [
   { code: 'transfer.drive', resource: 'transfer', action: 'drive', description: 'Operate assigned shipments' },
   { code: 'transfer.receive', resource: 'transfer', action: 'receive', description: 'Verify and receive deliveries at authorized sites' },
   { code: 'transfer.demo', resource: 'transfer', action: 'demo', description: 'Run approved logistics simulations' },
+  { code: 'supplier_quotation.create', resource: 'supplier_quotation', action: 'create', description: 'Create or revise unapproved supplier quotation terms' },
+  { code: 'supplier_quotation.approve', resource: 'supplier_quotation', action: 'approve', description: 'Approve validated supplier quotations' },
+  { code: 'fulfillment.location.verify', resource: 'fulfillment_location', action: 'verify', description: 'Verify fulfillment coordinates for scoped project locations' },
+  { code: 'fulfillment.rate.create', resource: 'fulfillment_rate', action: 'create', description: 'Create unapproved transport rate terms' },
+  { code: 'fulfillment.rate.approve', resource: 'fulfillment_rate', action: 'approve', description: 'Approve validated transport rate terms' },
   ...approvalCodes.map((code) => ({
     code,
     resource: 'approval',

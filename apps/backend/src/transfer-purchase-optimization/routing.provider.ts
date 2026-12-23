@@ -73,12 +73,25 @@ export class OsrmRoutingProvider extends RoutingProvider {
       if (!response.ok) return null;
       const body = (await response.json()) as {
         code?: string;
+        waypoints?: { distance?: number }[];
         routes?: {
           distance?: number;
           duration?: number;
           geometry?: Route['geometry'];
         }[];
       };
+      // OSRM can snap coordinates outside a small extract to its nearest road
+      // and return a plausible route. Reject distant snaps instead of treating
+      // that route as coverage for a location the graph does not contain.
+      if (
+        body.waypoints &&
+        (body.waypoints.length !== 2 ||
+          body.waypoints.some(
+            (waypoint) =>
+              !Number.isFinite(waypoint.distance) || waypoint.distance! > 5_000,
+          ))
+      )
+        return null;
       const route = body.routes?.[0];
       if (
         body.code !== 'Ok' ||

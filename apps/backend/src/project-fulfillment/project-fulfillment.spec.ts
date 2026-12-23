@@ -350,8 +350,11 @@ describe('demand-backed procurement', () => {
     expect(assertPermission).toHaveBeenCalledWith(
       'actor',
       'procurement.order',
-      { companyId: scope.companyId },
+      scope,
     );
+    expect(assertPermission.mock.calls.some(
+      ([actor, permission, target]) => actor === 'actor' && permission === 'procurement.order' && !target.projectId,
+    )).toBe(false);
     expect(tx.purchaseOrder.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -368,6 +371,17 @@ describe('demand-backed procurement', () => {
       }),
     );
     expect(tx.purchaseOrder.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects order creation in a project without the project-scoped order grant', async () => {
+    const { procurement, tx, assertPermission } = fixture();
+    assertPermission.mockImplementation((_actor, _permission, target) => {
+      if (target.projectId !== scope.projectId) throw new Error('project grant missing');
+    });
+    await expect(
+      procurement.createOrder('other-project', 'actor', order),
+    ).rejects.toThrow('project grant missing');
+    expect(tx.purchaseOrder.create).not.toHaveBeenCalled();
   });
 
   it('rejects a delivery date before supplier readiness when preparing a draft', async () => {
@@ -518,8 +532,11 @@ describe('demand-backed procurement', () => {
     expect(assertPermission).toHaveBeenCalledWith(
       'issuer',
       'procurement.issue',
-      { companyId: 'company' },
+      scope,
     );
+    expect(assertPermission.mock.calls.some(
+      ([actor, permission, target]) => actor === 'issuer' && permission === 'procurement.issue' && !target.projectId,
+    )).toBe(false);
     expect(tx.purchaseOrder.update).toHaveBeenCalledWith({
       where: { id: 'order' },
       data: { status: 'ISSUED', issuedAt: expect.any(Date) },
@@ -528,6 +545,18 @@ describe('demand-backed procurement', () => {
       where: { id: 'request' },
       data: { status: 'ORDERED' },
     });
+  });
+
+  it('rejects issuing an order through an unauthorized project scope', async () => {
+    const { procurement, tx, assertPermission } = fixture();
+    assertPermission.mockImplementation((_actor, _permission, target) => {
+      if (target.projectId !== scope.projectId) throw new Error('project grant missing');
+    });
+    await expect(
+      procurement.transitionOrder('other-project', 'order', 'issuer', 'ISSUED'),
+    ).rejects.toThrow('project grant missing');
+    expect(tx.purchaseOrder.findFirst).not.toHaveBeenCalled();
+    expect(tx.purchaseOrder.update).not.toHaveBeenCalled();
   });
 });
 

@@ -360,11 +360,7 @@ export function actions(area: Area, grants: Grant[], scope: Scope) {
             (!g.expiresAt || Date.parse(g.expiresAt) > Date.now()) &&
             (!g.projectId || g.projectId === scope.projectId) &&
             (!g.siteId || g.siteId === scope.siteId) &&
-            !(
-              g.projectId &&
-              (a.path.startsWith('/companies/') ||
-                (code === 'procurement.order' && a.title === 'Prepare order'))
-            ) &&
+            !(g.projectId && a.path.startsWith('/companies/')) &&
             !(
               g.siteId &&
               a.path.startsWith('/projects/') &&

@@ -1,5 +1,5 @@
 import { commitmentOrders, uncommitted } from '../project-fulfillment/commitment-balance.js';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AuthorizationService } from '../auth/authorization.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -258,6 +258,102 @@ export class SupplierIntelligenceService {
         ? { ...ranking[0], reason: 'LOWEST_COMPARABLE_QUOTED_COST' }
         : null,
     };
+  }
+
+  async createQuotation(userId: string, companyId: string, input: {
+    offerId: string; dispatchLocationId: string; reference: string; currencyCode: string;
+    unit: string; unitPrice: string; minimumQuantity: string; handlingFee: string;
+    deliveryFee: string; deliveryIncludesTransport: boolean; validFrom: string; validUntil: string;
+  }) {
+    await this.authorization.assertPermission(userId, 'supplier_quotation.create', { companyId });
+    const now = new Date();
+    const from = new Date(input.validFrom);
+    const until = new Date(input.validUntil);
+    if (!Number.isFinite(+from) || !Number.isFinite(+until) || until <= from || until <= now)
+      throw new BadRequestException('Quotation validity must include a future end date after its start date');
+    const offer = await this.prisma.supplierMaterialOffer.findFirst({
+      where: { id: input.offerId, isActive: true, supplier: { companyId, status: 'ACTIVE' } },
+      include: { material: { select: { baseUnit: true } } },
+    });
+    if (!offer) throw new NotFoundException('Active company supplier offer not found');
+    if (offer.material.baseUnit !== input.unit)
+      throw new BadRequestException('Quotation unit must match the material base unit');
+    const dispatch = await this.prisma.fulfillmentLocation.findFirst({
+      where: { id: input.dispatchLocationId, companyId, supplierId: offer.supplierId,
+        siteId: null, warehouseId: null, inventoryLocationId: null, verifiedAt: { lte: now },
+        verifiedById: { not: null }, revokedAt: null },
+      select: { id: true },
+    });
+    if (!dispatch) throw new BadRequestException('A verified dispatch location for the same supplier is required');
+    const values = {
+      dispatchLocationId: dispatch.id, currencyCode: input.currencyCode, unit: input.unit,
+      unitPrice: new Prisma.Decimal(input.unitPrice), minimumQuantity: new Prisma.Decimal(input.minimumQuantity),
+      handlingFee: new Prisma.Decimal(input.handlingFee), deliveryFee: new Prisma.Decimal(input.deliveryFee),
+      deliveryIncludesTransport: input.deliveryIncludesTransport, validFrom: from, validUntil: until,
+    };
+    if ([values.unitPrice, values.minimumQuantity, values.handlingFee, values.deliveryFee].some(value => value.lt(0)))
+      throw new BadRequestException('Quotation terms cannot be negative');
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.supplierQuotation.findFirst({ where: { offerId: offer.id, reference: input.reference } });
+      if (existing?.approvedAt || existing?.revokedAt)
+        throw new ConflictException('An approved or revoked quotation cannot be revised');
+      if (existing && await tx.purchaseOrderItem.findFirst({ where: { supplierCommitment: { quotationId: existing.id } }, select: { id: true } }))
+        throw new ConflictException('A quotation referenced by a purchase order cannot be revised');
+      const quote = existing
+        ? await tx.supplierQuotation.update({ where: { id: existing.id }, data: values })
+        : await tx.supplierQuotation.create({ data: { offerId: offer.id, reference: input.reference, ...values } });
+      await tx.auditLog.create({ data: { companyId, actorUserId: userId, action: existing ? 'SUPPLIER_QUOTATION_REVISED' : 'SUPPLIER_QUOTATION_CREATED', entityType: 'SupplierQuotation', entityId: quote.id, newValues: { reference: quote.reference, unitPrice: quote.unitPrice.toString(), currencyCode: quote.currencyCode, unit: quote.unit }, occurredAt: now } });
+      return quote;
+    });
+  }
+
+  async approveQuotation(userId: string, companyId: string, quotationId: string, reason: string) {
+    await this.authorization.assertPermission(userId, 'supplier_quotation.approve', { companyId });
+    const now = new Date();
+    return this.prisma.$transaction(async tx => {
+      const quote = await tx.supplierQuotation.findFirst({
+        where: { id: quotationId, offer: { supplier: { companyId, status: 'ACTIVE' }, isActive: true } },
+        include: { offer: { include: { material: true } }, dispatchLocation: true },
+      });
+      if (!quote) throw new NotFoundException('Supplier quotation not found');
+      if (quote.approvedAt || quote.approvedById || quote.revokedAt)
+        throw new ConflictException('Quotation is already approved or revoked');
+      if (quote.validFrom > now || quote.validUntil <= now || quote.unit !== quote.offer.material.baseUnit ||
+          quote.unitPrice.lt(0) || quote.minimumQuantity.lt(0) || quote.handlingFee === null || quote.handlingFee.lt(0) ||
+          quote.deliveryFee === null || quote.deliveryFee.lt(0) || !quote.deliveryIncludesTransport ||
+          quote.dispatchLocation.companyId !== companyId || quote.dispatchLocation.supplierId !== quote.offer.supplierId ||
+          quote.dispatchLocation.verifiedAt === null || quote.dispatchLocation.verifiedAt > now ||
+          quote.dispatchLocation.verifiedById === null || quote.dispatchLocation.revokedAt !== null)
+        throw new ConflictException('Quotation price, delivery, validity, supplier, or verified dispatch evidence is incomplete');
+      const commitment = await tx.supplierQuantityCommitment.findFirst({
+        where: { quotationId: quote.id, confirmedAt: { lte: now }, expiresAt: { gt: now }, remainingQuantity: { gt: 0 }, revokedAt: null },
+        select: { id: true },
+      });
+      if (!commitment) throw new ConflictException('A current supplier quantity commitment is required before quotation approval');
+      const creator = await tx.auditLog.findFirst({
+        where: {
+          companyId,
+          entityType: 'SupplierQuotation',
+          entityId: quote.id,
+          action: { in: ['SUPPLIER_QUOTATION_CREATED', 'SUPPLIER_QUOTATION_REVISED'] },
+        },
+        orderBy: { occurredAt: 'desc' },
+        select: { actorUserId: true },
+      });
+      if (!creator)
+        throw new ConflictException('Quotation creator audit evidence is required before approval');
+      if (creator.actorUserId === userId)
+        throw new ForbiddenException('A quotation creator cannot approve the same quotation');
+      const transition = await tx.supplierQuotation.updateMany({
+        where: { id: quote.id, approvedAt: null, approvedById: null, revokedAt: null },
+        data: { approvedAt: now, approvedById: userId },
+      });
+      if (transition.count !== 1)
+        throw new ConflictException('Quotation approval was completed by another request');
+      const updated = await tx.supplierQuotation.findUniqueOrThrow({ where: { id: quote.id } });
+      await tx.auditLog.create({ data: { companyId, actorUserId: userId, action: 'SUPPLIER_QUOTATION_APPROVED', entityType: 'SupplierQuotation', entityId: quote.id, previousValues: { approvedAt: null, approvedById: null }, newValues: { approvedAt: now.toISOString(), reason: reason.trim() }, occurredAt: now } });
+      return updated;
+    });
   }
 
   async scorecard(userId: string, projectId: string, supplierId: string) {
