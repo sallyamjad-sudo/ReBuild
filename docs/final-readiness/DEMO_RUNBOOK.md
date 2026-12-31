@@ -22,10 +22,10 @@ Do not present estimated savings or forecasts as guarantees. Mobile driver UI do
 
 - Connected browser QA passed purchase, receipts, transfer, approvals, traceability, analytics and related authorization checks.
 - Camera scanning is not implemented; manual identifier lookup is supported.
-- Real GPS hardware, external push delivery, and mobile emulator login were not verified in this pass.
+- A temporary API 37 emulator verified login, secure session restoration, scoped project, inventory, material, manual QR lookup, network error handling, and logout. Mobile dispatch/receipt was not exercised because the synthetic driver had no assigned shipment. Physical GPS hardware and external push delivery remain unverified.
 - Commercial forecast remains INSUFFICIENT_DATA until supported history exists.
-- A prior execution recorded `rebuild-demo` exited with status 255. Its current state, logs, and volume could not be inspected in the Phase 2 execution because both Docker Engine named pipes were absent. Do not infer its current state from the old observation.
-- No fresh demo database, seed, account login, or simultaneous backend/Web/mobile acceptance was performed in Phase 2. See [FRESH_DATABASE_AND_SEED_REPORT.md](FRESH_DATABASE_AND_SEED_REPORT.md).
+- Current read-only verification shows `rebuild-demo` running PostgreSQL 17 at 127.0.0.1:55432 with database `rebuild_demo`; the local socket identity query reported user `rebuild`. No writes were made to it.
+- The full graduation demo seed was not run in the new QA database. A permission seed and synthetic mobile QA fixture were used there; this does not replace the persisted graduation demo dataset. See [FRESH_DATABASE_AND_SEED_REPORT.md](FRESH_DATABASE_AND_SEED_REPORT.md).
 
 ## Phase 2 preflight before any database write
 
