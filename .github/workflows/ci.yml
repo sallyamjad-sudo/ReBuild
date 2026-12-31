@@ -132,14 +132,43 @@ jobs:
           CREATE DATABASE rebuild_qa_v2_features_4_6 OWNER rebuild_qa_app;
           CREATE DATABASE rebuild_qa_v2_browser OWNER rebuild_qa_app;
           SQL
+          identity="$(docker exec --env "PGPASSWORD=$app_password" "$container" \
+            psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U rebuild_qa_app \
+              -d rebuild_qa_v2 -Atc 'SELECT current_user || chr(124) || current_database()')"
+          test "$identity" = 'rebuild_qa_app|rebuild_qa_v2'
           {
             echo "REBUILD_QA_CONTAINER=$container"
             echo "REBUILD_QA_DATABASE_PORT=$port"
             echo 'REBUILD_QA_DATABASE_ROLE=rebuild_qa_app'
             echo 'REBUILD_QA_DATABASE_NAME=rebuild_qa_v2'
+            echo "REBUILD_QA_DATABASE_PASSWORD=$app_password"
             echo "REBUILD_QA_DATABASE_URL=postgresql://rebuild_qa_app:${app_password}@127.0.0.1:${port}/rebuild_qa_v2"
             echo "DATABASE_URL=postgresql://rebuild_qa_app:${app_password}@127.0.0.1:${port}/rebuild_qa_v2"
           } >> "$GITHUB_ENV"
+
+      - name: Verify application role credentials and target
+        run: |
+          node --input-type=module -e '
+            import { Client } from "pg";
+            const url = new URL(process.env.REBUILD_QA_DATABASE_URL);
+            if (url.password !== process.env.REBUILD_QA_DATABASE_PASSWORD ||
+                url.hostname !== "127.0.0.1" ||
+                url.port !== process.env.REBUILD_QA_DATABASE_PORT ||
+                url.pathname !== "/rebuild_qa_v2" ||
+                decodeURIComponent(url.username) !== "rebuild_qa_app") {
+              throw new Error("Generated QA database identity did not survive step handoff");
+            }
+            const client = new Client({ connectionString: url.href });
+            await client.connect();
+            const result = await client.query("SELECT current_user, current_database()");
+            await client.end();
+            if (result.rows[0].current_user !== "rebuild_qa_app" ||
+                result.rows[0].current_database !== "rebuild_qa_v2") {
+              throw new Error("Connected to an unexpected QA database identity");
+            }
+            console.log("Restricted QA role authenticated to the expected database.");
+          '
+        working-directory: apps/backend
 
       - name: Validate schema and generate Prisma Client
         run: |
