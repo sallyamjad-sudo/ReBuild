@@ -901,6 +901,7 @@ class _ScanPageState extends State<_ScanPage> {
       const SizedBox(height: 16),
       TextField(
         controller: _payload,
+        onChanged: (_) => setState(() {}),
         decoration: const InputDecoration(
           labelText: 'Traceability identifier',
           border: OutlineInputBorder(),
