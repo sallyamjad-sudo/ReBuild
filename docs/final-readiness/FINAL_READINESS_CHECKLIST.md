@@ -1,7 +1,7 @@
-﻿# Final Readiness Checklist
+# Final Readiness Checklist
 
-Main commit: 91a1e0c740a70588a3fab3b5bd1a46b19c8528fb  
-Source tree: 51163c94f2bfa4e00a9d2d3f06c19bd79d9dd98e  
+Main commit: 91a1e0c740a70588a3fab3b5bd1a46b19c8528fb
+Source tree: 51163c94f2bfa4e00a9d2d3f06c19bd79d9dd98e
 Stabilization branch: feature/final-e2e-stabilization (local only)
 
 | Criterion | Status | Evidence / limit |

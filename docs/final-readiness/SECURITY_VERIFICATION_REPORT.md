@@ -1,4 +1,4 @@
-﻿# Security Verification Report
+# Security Verification Report
 
 ## Verified controls
 
@@ -36,6 +36,5 @@ All 14 PostgreSQL Vitest groups passed (77 tests, 0 failures, 0 skips); the conn
 
 The end-to-end 36-step scenario is still PARTIAL. Connected browser acceptance does not cover private-document upload/download/cross-project isolation/invalid-file handling or the complete damage → recovery approval → waste lifecycle. The Flutter driver screen had no assigned shipment, so mobile dispatch/receipt was not exercised; the separate browser logistics workflow passed. Physical GPS, external AI, push delivery, and paid routing providers remain unverified integrations. Forecasting correctly remains `INSUFFICIENT_DATA` without valid historical evidence. GitHub Actions have not yet run on this local revision, so no remote CI result is claimed.
 
-Current Phase 4 audit attempt: 
+Current Phase 4 audit attempt:
 pm.cmd --cache <temporary-cache> audit --audit-level=low --registry=https://registry.npmjs.org failed because this execution session could not reach the npm audit endpoint. The earlier zero-vulnerability result is historical and is not a current audit result.
-

@@ -1,7 +1,7 @@
-﻿# Fresh Database and Seed Report
+# Fresh Database and Seed Report
 
-Date: 2026-12-31  
-Branch: `feature/final-e2e-stabilization`  
+Date: 2026-12-31
+Branch: `feature/final-e2e-stabilization`
 Baseline HEAD: `91a1e0c740a70588a3fab3b5bd1a46b19c8528fb`
 
 ## Fresh database gate

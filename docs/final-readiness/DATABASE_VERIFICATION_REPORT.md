@@ -1,12 +1,12 @@
-﻿# Database Verification Report
+# Database Verification Report
 
-Date: 2026-12-31  
-Engine: PostgreSQL 17.12  
-QA container: rebuild-qa-v2-b148e6acb629  
-Image: postgres:17  
-Binding: 127.0.0.1:51994 to container port 5432  
-Volume: rebuild-qa-v2-b148e6acb629-data  
-Database: rebuild_qa_v2  
+Date: 2026-12-31
+Engine: PostgreSQL 17.12
+QA container: rebuild-qa-v2-b148e6acb629
+Image: postgres:17
+Binding: 127.0.0.1:51994 to container port 5432
+Volume: rebuild-qa-v2-b148e6acb629-data
+Database: rebuild_qa_v2
 Role: rebuild_qa_app, not a superuser
 
 The ignored QA configuration was inspected without printing its password. The repository runner checks container identity, image, running state, loopback port, volume, database URL allowlist, and migration status before each suite.

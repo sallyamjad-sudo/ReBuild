@@ -1,4 +1,4 @@
-﻿# Feature Verification Matrix
+# Feature Verification Matrix
 
 Source tree: 51163c94f2bfa4e00a9d2d3f06c19bd79d9dd98e. PASS applies to listed automated evidence and does not imply every manual, device, or external-provider path was exercised.
 

@@ -1,6 +1,6 @@
-﻿# Stabilization Changelog
+# Stabilization Changelog
 
-Branch: feature/final-e2e-stabilization  
+Branch: feature/final-e2e-stabilization
 Base: 91a1e0c740a70588a3fab3b5bd1a46b19c8528fb
 
 ## Web dependency advisories

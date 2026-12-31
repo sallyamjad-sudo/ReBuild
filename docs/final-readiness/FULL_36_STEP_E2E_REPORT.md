@@ -1,7 +1,7 @@
-﻿# Full 36-Step Cross-Feature E2E Report
+# Full 36-Step Cross-Feature E2E Report
 
-Date: 2026-12-31  
-Branch: `feature/final-e2e-stabilization`  
+Date: 2026-12-31
+Branch: `feature/final-e2e-stabilization`
 Baseline HEAD: `91a1e0c740a70588a3fab3b5bd1a46b19c8528fb`
 
 This is a step-by-step evidence map, not a claim that the entire 36-step flow passed. The prior isolated PostgreSQL QA browser run passed its connected scenario. A fresh isolated database could not be started in this execution because the Docker Engine named pipe was absent. Database-writing fixtures were not run against the existing QA database.

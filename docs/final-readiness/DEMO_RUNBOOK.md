@@ -1,4 +1,4 @@
-﻿# ReBuild Graduation Demo Runbook
+# ReBuild Graduation Demo Runbook
 
 ## Before starting
 

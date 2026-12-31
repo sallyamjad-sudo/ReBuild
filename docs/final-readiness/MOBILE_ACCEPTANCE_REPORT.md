@@ -1,7 +1,7 @@
-﻿# Mobile Acceptance Report
+# Mobile Acceptance Report
 
-Date: 2026-12-31  
-Branch: `feature/final-e2e-stabilization`  
+Date: 2026-12-31
+Branch: `feature/final-e2e-stabilization`
 Flutter: 3.47.1 / Dart 3.13.1
 
 ## Local checks
@@ -36,4 +36,3 @@ All 14 PostgreSQL Vitest groups passed (77 tests, 0 failures, 0 skips); the conn
 The end-to-end 36-step scenario is still PARTIAL. Connected browser acceptance does not cover private-document upload/download/cross-project isolation/invalid-file handling or the complete damage → recovery approval → waste lifecycle. The Flutter driver screen had no assigned shipment, so mobile dispatch/receipt was not exercised; the separate browser logistics workflow passed. Physical GPS, external AI, push delivery, and paid routing providers remain unverified integrations. Forecasting correctly remains `INSUFFICIENT_DATA` without valid historical evidence. GitHub Actions have not yet run on this local revision, so no remote CI result is claimed.
 
 Flutter dependency-resolution note: the Phase 4 environment had the lockfile-compatible packages available locally. lutter pub get --enforce-lockfile --offline could not complete its cache-root write because Windows returned Access denied; runtime verification used --no-pub with the existing resolved package cache. Analyze, all 9 widget tests, APK build, and the described temporary emulator acceptance did complete.
-

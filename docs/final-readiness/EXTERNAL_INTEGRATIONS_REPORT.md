@@ -1,6 +1,6 @@
-﻿# External Integrations Report
+# External Integrations Report
 
-Date: 2026-12-31  
+Date: 2026-12-31
 Scope: routing, GPS, AI-assisted matching, and notifications
 
 | Integration | Actual implementation/evidence | Result and limit |
