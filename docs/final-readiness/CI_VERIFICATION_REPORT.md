@@ -1,0 +1,44 @@
+﻿# CI Verification Report
+
+Latest remote main at review: 91a1e0c740a70588a3fab3b5bd1a46b19c8528fb. GitHub API reported 25 total PRs, all merged, no open PRs, and zero workflow runs on main. Remote CI has no result to mark passed for this commit.
+
+The repository workflow .github/workflows/ci.yml runs on PRs targeting main. It uses read-only repository permissions and pinned checkout/setup action commits. It runs:
+
+- Backend npm ci, Prisma validate/generate, build, lint, and unit tests.
+- Web npm ci, build, lint, and tests.
+- Flutter 3.47.1 locked dependency resolution, analyze, and tests.
+- Git diff hygiene and obvious secret/path checks.
+
+The workflow does not run PostgreSQL QA or backend HTTP/E2E. PostgreSQL QA passed locally against the allowlisted isolated container. Main has no push trigger; history-only main merges did not trigger Actions.
+
+## Local results
+
+Backend and Web equivalents passed on the verified main source tree. Backend unit totals: 460 passed, 21 skipped. HTTP/E2E totals: 79 passed, 57 skipped. Web: 55 passed. Flutter 3.47.1 enforced lockfile resolution, analysis, and tests passed locally (8 tests); the Android debug APK also built.
+
+## Phase 2 GitHub API check
+
+The unauthenticated public Actions API returned two successful PR workflow runs:
+
+| Run | Commit | Jobs |
+| --- | --- | --- |
+| [51442170256](https://github.com/sallyamjad-sudo/ReBuild/actions/runs/51442170256) | `cc9b14b6ac84d3a62f83ab0c372ddf6327f64fc5` | Backend, Web, Flutter, and Git/secret hygiene: all success |
+| [51445491949](https://github.com/sallyamjad-sudo/ReBuild/actions/runs/51445491949) | `386f9da9529314785b9baabc4756fc53e229a9dc` | Backend, Web, Flutter, and Git/secret hygiene: all success |
+
+Neither run targets current `main` (`91a1e0c740a70588a3fab3b5bd1a46b19c8528fb`). The workflow has only a `pull_request` trigger, no `push` trigger. Thus absence of a `main` run is explained by event configuration; those two successful runs do not verify the current local stabilization diff. The read-only repository Actions-settings API returned HTTP 401, so repository-level enablement and branch-protection requirements could not be inspected. No authenticated GitHub session was available. The stabilization branch remains local and unpushed.
+
+## Phase 3 local CI change
+
+Added a `push` trigger for `main` and made the hygiene job choose the PR base SHA or push `before` SHA, with a parent-commit fallback for a zero/empty before value. Prettier parsed and checked the workflow successfully; `git diff --check` passed. `actionlint` and a YAML module were not installed. This local workflow change has not been pushed and therefore has no GitHub run.
+
+The requested PostgreSQL service, migration/seed, DB integration, and HTTP/E2E jobs were **not added**. The current guard binds tests to Docker-inspected names, loopback ports, volumes, database names, and a restricted role. Adding a hosted service requires a separate CI identity path and per-suite databases; changing that without a runnable Docker/PostgreSQL test environment would leave the safety-sensitive runner unverified. The 77 database tests therefore remain outside configured remote CI.
+## Phase 4 execution addendum — 2027-01-01
+
+A fresh isolated PostgreSQL 17 QA environment was created for this run: container `rebuild-qa-v2-a49ffb3d335b`, database `rebuild_qa_v2`, loopback port `55433`, role `rebuild_qa_app` (non-superuser, no database/role creation privileges). Sixteen migrations were deployed. The guarded runner checked container/image/state/loopback port/volume, database and role identity, and migration status for each suite database. The existing demo database and previous QA databases were not used for fixtures.
+
+All 14 PostgreSQL Vitest groups passed (77 tests, 0 failures, 0 skips); the connected browser QA group also passed. A test-only wait for the Projects heading fixed the user-switch navigation race. Local OSRM integration passed (1 file, 9 tests) using the preserved local routing dataset. Flutter analyze passed; Flutter widget tests passed (9/9); the Android debug APK built and was exercised on a newly created isolated API 37 emulator. UI acceptance covered login, session restoration, scoped project visibility, inventory, materials, driver empty state, QR lookup, offline lookup error, and logout. The scan input enablement was fixed with a widget regression test.
+
+The end-to-end 36-step scenario is still PARTIAL. Connected browser acceptance does not cover private-document upload/download/cross-project isolation/invalid-file handling or the complete damage → recovery approval → waste lifecycle. The Flutter driver screen had no assigned shipment, so mobile dispatch/receipt was not exercised; the separate browser logistics workflow passed. Physical GPS, external AI, push delivery, and paid routing providers remain unverified integrations. Forecasting correctly remains `INSUFFICIENT_DATA` without valid historical evidence. GitHub Actions have not yet run on this local revision, so no remote CI result is claimed.
+
+Current Phase 4 audit attempt: 
+pm.cmd --cache <temporary-cache> audit --audit-level=low --registry=https://registry.npmjs.org failed because this execution session could not reach the npm audit endpoint. The earlier zero-vulnerability result is historical and is not a current audit result.
+
