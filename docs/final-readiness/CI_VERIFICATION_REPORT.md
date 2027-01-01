@@ -55,3 +55,11 @@ Local checks passed: backend unit 471/21 skipped, backend HTTP/E2E 79/57 skipped
 ## Final execution recheck — 2027-01-01
 
 At the time of this recheck, PR #26 is open and Draft at head `49c0743af6996faff9e31e571d85938f23d8e6db`, targeting main `91a1e0c740a70588a3fab3b5bd1a46b19c8528fb`. GitHub reports it mergeable, with zero reviews. Five checks passed on that older head; no CI result exists yet for the local uncommitted changes. Keep the PR Draft until the new head has passing checks and required human review.
+
+## Latest verified PR #26 run — 2027-01-01
+
+The browser QA check was corrected after Actions run `53161691659` exposed a Playwright response-body race during approver login navigation. The UI login and cross-project 403 assertion remain; the test now obtains a fresh token through the real auth API instead of reading a response body after navigation.
+
+Commit `0d54e2443e8ada6994734268114b5d88aaca03e8` (parent `b1f26319fb255340c20e2680cf726b6829346d1f`) is pushed to `feature/final-e2e-stabilization`. PR #26 remains open and Draft, targets main `91a1e0c740a70588a3fab3b5bd1a46b19c8528fb`, and has zero reviews. Exact-head GitHub Actions run [53165466923](https://github.com/sallyamjad-sudo/ReBuild/actions/runs/53165466923) completed successfully on this commit: Backend, Web, Git and secret hygiene, isolated PostgreSQL/browser, and Flutter analysis/widget tests all passed. The Flutter job also built the Android debug APK; it did not test an emulator.
+
+The guarded local QA runner verified the isolated PostgreSQL 17 target before tests, then passed all 14 PostgreSQL Vitest groups (77 passed, 0 failed, 0 skipped) and the connected browser workflow. The full 36-step scenario remains partial because mobile synchronization was not run on an ADB-ready device and forecasting correctly reports `INSUFFICIENT_DATA`. Keep the PR Draft and do not merge or publish a stable release until the remaining acceptance and approval gates are satisfied.
