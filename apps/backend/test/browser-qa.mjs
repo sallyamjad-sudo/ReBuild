@@ -782,12 +782,16 @@ try {
   await approverPage.getByLabel('Password').fill(approverPassword);
   await approverPage.getByRole('button', { name: 'Sign in' }).click();
   await approverPage.getByRole('button', { name: 'Sign out' }).waitFor();
-  const approverToken = await approverPage.evaluate(
-    () => JSON.parse(sessionStorage.getItem('rebuild.projectSession')).accessToken,
+  const approverLoginResponse = await context.request.post(
+    webUrl + '/api/auth/login',
+    { data: { email: approverEmail, password: approverPassword } },
   );
+  assert(approverLoginResponse.ok());
+  const approverLogin = await approverLoginResponse.json();
+  assert.equal(typeof approverLogin.accessToken, 'string');
   const unauthorizedDocument = await context.request.get(
     webUrl + '/api' + documentPath,
-    { headers: { Authorization: 'Bearer ' + approverToken } },
+    { headers: { Authorization: 'Bearer ' + approverLogin.accessToken } },
   );
   assert.equal(unauthorizedDocument.status(), 403);
 
