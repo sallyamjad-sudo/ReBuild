@@ -38,3 +38,25 @@ Current evidence update (2027-01-01): the connected PostgreSQL browser run passe
 ## Final execution recheck — 2027-01-01
 
 Current connected-browser evidence includes private PDF upload/download integrity and rejection/isolation checks, purchase receipt replay and excess rejection, transfer/driver flow with simulated GPS, and the damage → independent inspection → maker/checker recovery approval → recovery verification/completion → waste completion flow. The full 14-feature matrix remains partial where the 36-step shared scenario, sufficient forecasting evidence, or Flutter device runtime is required. Browser QA fixture records live in its dedicated QA suite database, not the graduation acceptance database.
+
+## Latest continuation evidence (2027-01-01)
+
+This update supersedes the earlier current-session note that the Android emulator was unavailable and forecasting had no valid demand evidence. It does not claim complete mobile acceptance or a complete 36-step run.
+
+| Feature area | Latest result | Evidence and limit |
+| --- | --- | --- |
+| Transfer and inventory | Partial pass | One synthetic 100 kg `STEEL-REBAR-12` transfer completed from Commercial Building Warehouse to Residential Tower Site 1: 90 kg usable, 10 kg damaged, 0 kg quarantined. Source/destination quantities conserve the 800 kg batch. |
+| Damage and waste | Partial; workflow open | The 10 kg damage report is assessed; its disposal request is pending. Maker self-approval was denied (403), and a project manager could not complete waste (404). Recovery remains blocked by `reuseCleared=false`; waste completion requires real stage evidence through the supported image endpoint. No disposal/recovery movement is claimed. |
+| Forecasting | Demand estimate available | The idempotent fixture supplies 8 synthetic weekly demand events for Tower `STEEL-REBAR-16`; the API returns `ESTIMATED` for that demand series. Other demand/consumption/depletion outputs preserve `INSUFFICIENT_DATA`. No savings or prediction-accuracy claim is made. |
+| Mobile | Driver read/start acceptance only | Flutter analysis passed and 9 widget tests passed. Android integration on `emulator-5556` passed 3 tests for authentication/session restoration, assigned shipment list/start, and project/inventory/material reads. Physical GPS, delivery/receipt, and post-receipt synchronization are not accepted. |
+| Authorization | Verified for tested attempts | The Tower damage approver permission is project-scoped; the company's general approval role has no damage-disposal approval grant. The request maker received 403 on self-approval; the unrelated project manager received 404 on waste completion. |
+
+The latest read-only acceptance database check confirmed PostgreSQL 17, `rebuild_graduation_acceptance` on `127.0.0.1:55435`, non-superuser application role, 16 migrations, and persisted synthetic counts recorded in [FULL_36_STEP_E2E_REPORT.md](FULL_36_STEP_E2E_REPORT.md). The complete 36-step connected scenario remains **NOT PASSED**. Previous PostgreSQL QA and GitHub CI results belong to earlier revisions; the current working diff has no CI result.
+
+All 8 synthetic account logins returned successfully in the latest API check. Two operational-demo passwords had appeared in an earlier local tool output and were rotated; Jana and Sally administrator credentials were unchanged. No password or token is recorded here.
+
+## Latest operational API continuation — 2027-01-01
+
+This update supersedes the prior paragraph above that marked disposal and recovery open. Both synthetic workflows are now completed through authorized application APIs; their workflow images are non-photographic placeholders and do not represent physical work. Recovery was proposed by the inventory user and independently approved by the Tower-scoped approver. The exact permitted role codes and persisted records are documented in [FULL_36_STEP_E2E_REPORT.md](FULL_36_STEP_E2E_REPORT.md).
+
+Eight weekly synthetic demand events and one final-week pulse produce an `ESTIMATED` Tower demand forecast and one `HIGH` request-volume spike. No prediction-accuracy claim is made. Consumption/depletion and unsupported sustainability outcomes remain `INSUFFICIENT_DATA` / `NOT_MEASURABLE`. The added operational API evidence is not a connected browser 36-step pass; Android driver receipt and cross-client synchronization are still unverified.
