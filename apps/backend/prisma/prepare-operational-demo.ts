@@ -5,17 +5,17 @@ import { join } from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import argon2 from 'argon2';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { assertGraduationSeedTarget } from './graduation-seed-target.js';
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error('DATABASE_URL is required');
-const parsed = new URL(url);
-if (!['127.0.0.1', 'localhost'].includes(parsed.hostname) || parsed.port !== '55432' || parsed.pathname !== '/rebuild_demo') throw new Error('Refusing: expected isolated local rebuild_demo on 127.0.0.1:55432');
+assertGraduationSeedTarget(url, process.env.NODE_ENV);
 const credentialPath = join(process.cwd(), '.env.demo-users.json');
 const profile = [
   { code:'DEMO_PROJECT_MANAGER', name:'Synthetic Project Manager', email:'demo.pm@rebuild.demo', firstName:'Demo', lastName:'Project Manager', projects:['DEMO-TOWER','DEMO-COMM'], permissions:['projects.read','projects.sites.read','projects.warehouses.read','boq.read','boq.write','material_requests.read','material_requests.create','material_requests.update','material_requests.submit','inventory_stock.read','material_matching.read','material_matching.run','material_matching.confirm','reservation.create','optimization.read','optimization.run','analytics.read','predictive-analytics.read'] },
-  { code:'DEMO_PROCUREMENT_OFFICER', name:'Synthetic Procurement Officer', email:'demo.procurement@rebuild.demo', firstName:'Demo', lastName:'Procurement', projects:['DEMO-RENOV'], permissions:['projects.read','projects.sites.read','boq.read','procurement.read','procurement.write','procurement.order','procurement.receive','supplier-intelligence.read','optimization.read','optimization.run','analytics.read'] },
+  { code:'DEMO_PROCUREMENT_OFFICER', name:'Synthetic Procurement Officer', email:'demo.procurement@rebuild.demo', firstName:'Demo', lastName:'Procurement', projects:['DEMO-RENOV'], permissions:['projects.read','projects.sites.read','boq.read','procurement.read','procurement.write','procurement.order','procurement.issue','procurement.receive','supplier-intelligence.read','optimization.read','optimization.run','analytics.read'] },
   { code:'DEMO_APPROVAL_MANAGER', name:'Synthetic Approval Manager', email:'demo.approver@rebuild.demo', firstName:'Demo', lastName:'Approver', company:true, permissions:['projects.read','approval.request.read','approval.request.decide','approval.procurement.approve','approval.transfer.approve','procurement.read','procurement.approve','supplier_quotation.approve','fulfillment.rate.approve'] },
-  { code:'DEMO_INVENTORY_MANAGER', name:'Synthetic Inventory Manager', email:'demo.inventory@rebuild.demo', firstName:'Demo', lastName:'Inventory', projects:['DEMO-TOWER','DEMO-COMM','DEMO-RENOV'], permissions:['projects.read','projects.sites.read','projects.warehouses.read','inventory_location.read','inventory_stock.read','stock_movement.read','stock_movement.create','reservation.read','reservation.create','reservation.close','project_allocation.read','project_allocation.create','material_batches.read','traceability.read','traceability.generate','damage.read','damage.report','surplus_shortage.create','fulfillment.location.verify'] },
+  { code:'DEMO_INVENTORY_MANAGER', name:'Synthetic Inventory Manager', email:'demo.inventory@rebuild.demo', firstName:'Demo', lastName:'Inventory', projects:['DEMO-TOWER','DEMO-COMM','DEMO-RENOV'], permissions:['projects.read','projects.sites.read','projects.warehouses.read','inventory_location.read','inventory_stock.read','inventory_stock.create','stock_movement.read','stock_movement.create','procurement.receive','reservation.read','reservation.create','reservation.close','project_allocation.read','project_allocation.create','material_batches.read','traceability.read','traceability.generate','damage.read','damage.report','surplus_shortage.create','fulfillment.location.verify'] },
   { code:'DEMO_WAREHOUSE_OPERATOR', name:'Synthetic Warehouse Operator', email:'demo.warehouse@rebuild.demo', firstName:'Demo', lastName:'Warehouse', projects:['DEMO-TOWER','DEMO-COMM','DEMO-RENOV'], permissions:['projects.read','projects.sites.read','projects.warehouses.read','inventory_location.read','inventory_stock.read','stock_movement.read','reservation.read','material_batches.read','transfer.receive','traceability.read'] },
   { code:'DEMO_DRIVER', name:'Synthetic Driver', email:'demo.driver@rebuild.demo', firstName:'Demo', lastName:'Driver', company:true, permissions:['transfer.drive'] },
 ] as const;
@@ -23,8 +23,9 @@ const profile = [
 const password = () => `RbDemo-${randomBytes(18).toString('base64url')}-9!`;
 const prisma = new PrismaClient({adapter:new PrismaPg({connectionString:url})});
 try {
-  const identity = await prisma.$queryRawUnsafe<Array<{db:string;user:string}>>('select current_database() as db,current_user as user');
-  if (identity[0]?.db !== 'rebuild_demo' || identity[0]?.user !== 'rebuild') throw new Error('Refusing: PostgreSQL database/user mismatch');
+  const identity = await prisma.$queryRawUnsafe<Array<{db:string;user:string;is_superuser:boolean}>>('select current_database() as db,current_user as user,(select rolsuper from pg_roles where rolname=current_user) as is_superuser');
+  const acceptance = process.env.REBUILD_GRADUATION_ACCEPTANCE === '1';
+  if ((acceptance && (identity[0]?.db !== 'rebuild_graduation_acceptance' || identity[0]?.user !== 'rebuild_graduation_app')) || (!acceptance && (identity[0]?.db !== 'rebuild_demo' || identity[0]?.user !== 'rebuild')) || identity[0]?.is_superuser) throw new Error('Refusing: PostgreSQL database/user mismatch or privileged role');
   const company = await prisma.company.findFirst({ where:{name:'ReBuild Demo Company'} });
   const admin = await prisma.user.findUnique({ where:{email:'jana@rebuild.demo'} });
   if (!company || !admin) throw new Error('Existing demo company or Jana admin is missing');

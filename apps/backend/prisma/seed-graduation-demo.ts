@@ -1,13 +1,11 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { assertGraduationSeedTarget } from './graduation-seed-target.js';
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error('DATABASE_URL is required');
-const target = new URL(url);
-if (!['127.0.0.1', 'localhost'].includes(target.hostname) || target.port !== '55432' || target.pathname !== '/rebuild_demo') {
-  throw new Error('Refusing to seed: DATABASE_URL is not the isolated local rebuild_demo target');
-}
+assertGraduationSeedTarget(url, process.env.NODE_ENV);
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
 const synthetic = '[SYNTHETIC GRADUATION DEMO]';
 const projects = [
@@ -27,8 +25,13 @@ const materialSpecs = [
 ] as const;
 
 async function main() {
-  const ident = await prisma.$queryRawUnsafe<Array<{ db: string; role: string }>>('select current_database() as db, current_user as role');
-  if (ident[0]?.db !== 'rebuild_demo' || ident[0]?.role !== 'rebuild') throw new Error('Refusing to seed: PostgreSQL identity mismatch');
+  const ident = await prisma.$queryRawUnsafe<Array<{ db: string; role: string; is_superuser: boolean }>>('select current_database() as db, current_user as role, (select rolsuper from pg_roles where rolname=current_user) as is_superuser');
+  const acceptance = process.env.REBUILD_GRADUATION_ACCEPTANCE === '1';
+  if (
+    (acceptance && (ident[0]?.db !== 'rebuild_graduation_acceptance' || ident[0]?.role !== 'rebuild_graduation_app')) ||
+    (!acceptance && (ident[0]?.db !== 'rebuild_demo' || ident[0]?.role !== 'rebuild')) ||
+    ident[0]?.is_superuser
+  ) throw new Error('Refusing to seed: PostgreSQL identity mismatch or privileged role');
   const companies = await prisma.company.findMany({ where: { name: 'ReBuild Demo Company' }, select: { id: true } });
   if (companies.length !== 1) throw new Error(`Expected exactly one ReBuild Demo Company; found ${companies.length}`);
   const companyId = companies[0].id;
@@ -64,6 +67,7 @@ async function main() {
         let site = await tx.site.findFirst({ where: { projectId: p.id, name: siteName } });
         site ??= await tx.site.create({ data: { projectId: p.id, name: siteName, address: 'Synthetic demo location, Riyadh', status: 'ACTIVE' } });
         siteIds.push(site.id);
+        if (!await tx.inventoryLocation.findFirst({ where: { siteId: site.id } })) await tx.inventoryLocation.create({ data: { companyId, siteId: site.id } });
       }
       const warehouseName = `${synthetic} ${name} Warehouse`;
       let warehouse = await tx.warehouse.findFirst({ where: { companyId, projectId: p.id, name: warehouseName } });
@@ -99,18 +103,16 @@ async function main() {
         const itemCode = `ITEM-${m.code}`;
         let item = await tx.bOQItem.findFirst({ where: { boqId: boq.id, itemCode } });
         if (!item) item = await tx.bOQItem.create({ data: { boqId: boq.id, itemCode, description: `${synthetic} ${m.name}`, materialId: m.id, quantity: 120, unit: m.unit, estimatedUnitCost: 15 } });
-        if (!await tx.materialDemand.findFirst({ where: { boqItemId: item.id } })) await tx.materialDemand.create({ data: { companyId, projectId: project.project, siteId: project.sites[0], materialId: m.id, boqItemId: item.id, requiredQuantity: 120, source: 'BOQ', status: 'OPEN' } });
       }
     }
-    // Three BОQs total (one per project), including linked demand lines.
+    // Keep seeded BOQs in DRAFT; the approval service creates their demands.
     for (let i = 0; i < 3; i++) {
       const code = `DEMO-BOQ-${projects[i][0]}`;
       let boq = await tx.bOQ.findFirst({ where: { projectId: ids[i].project, code, version: 1 } });
       if (!boq) boq = await tx.bOQ.create({ data: { projectId: ids[i].project, code, title: `${synthetic} ${projects[i][1]} BOQ`, version: 1, status: 'DRAFT', preparedById: admin.id } });
       const mat = materials[2 + i];
       if (!await tx.bOQItem.findFirst({ where: { boqId: boq.id, itemCode: 'DEMO-PRIMARY' } })) {
-        const item = await tx.bOQItem.create({ data: { boqId: boq.id, itemCode: 'DEMO-PRIMARY', description: `${synthetic} ${mat.name}`, materialId: mat.id, quantity: 120, unit: mat.unit, estimatedUnitCost: 15 } });
-        await tx.materialDemand.create({ data: { companyId, projectId: ids[i].project, siteId: ids[i].sites[0], materialId: mat.id, boqItemId: item.id, requiredQuantity: 120, source: 'BOQ', status: 'OPEN' } });
+        await tx.bOQItem.create({ data: { boqId: boq.id, itemCode: 'DEMO-PRIMARY', description: `${synthetic} ${mat.name}`, materialId: mat.id, quantity: 120, unit: mat.unit, estimatedUnitCost: 15 } });
       }
     }
     for (let i = 0; i < 10; i++) {
@@ -129,7 +131,16 @@ async function main() {
       let dispatch = await tx.fulfillmentLocation.findFirst({ where: { supplierId: offer.supplierId } });
       if (!dispatch) dispatch = await tx.fulfillmentLocation.create({ data: { companyId, supplierId: offer.supplierId, latitude: 24.7 + i / 100, longitude: 46.6 + i / 100, verifiedAt: new Date(), verifiedById: admin.id, metadata: { source: 'SYNTHETIC_GRADUATION_DEMO' } } });
       let quotation = await tx.supplierQuotation.findFirst({ where: { offerId, reference: `SYN-QUOTE-${i + 1}` } });
-      if (!quotation) quotation = await tx.supplierQuotation.create({ data: { offerId, dispatchLocationId: dispatch.id, reference: `SYN-QUOTE-${i + 1}`, currencyCode: 'SAR', unit: offer.material.baseUnit, unitPrice: offer.unitPrice, minimumQuantity: 1, deliveryFee: 0, deliveryIncludesTransport: true, validFrom: new Date('2026-01-01'), validUntil: new Date('2027-12-31') } });
+      if (!quotation) quotation = await tx.supplierQuotation.create({ data: { offerId, dispatchLocationId: dispatch.id, reference: `SYN-QUOTE-${i + 1}`, currencyCode: 'SAR', unit: offer.material.baseUnit, unitPrice: offer.unitPrice, minimumQuantity: 1, handlingFee: 0, deliveryFee: 0, deliveryIncludesTransport: true, validFrom: new Date('2026-01-01'), validUntil: new Date('2027-12-31') } });
+      if (!quotation.approvedAt && !quotation.revokedAt) {
+        const linkedOrder = await tx.purchaseOrderItem.findFirst({ where: { supplierCommitment: { quotationId: quotation.id } }, select: { id: true } });
+        if (!linkedOrder && quotation.handlingFee === null) {
+          quotation = await tx.supplierQuotation.update({ where: { id: quotation.id }, data: { handlingFee: 0 } });
+        }
+        const creatorAudit = await tx.auditLog.findFirst({ where: { companyId, entityType: 'SupplierQuotation', entityId: quotation.id, action: { in: ['SUPPLIER_QUOTATION_CREATED', 'SUPPLIER_QUOTATION_REVISED'] } }, select: { id: true } });
+        // This is a real audit event for the synthetic quotation created by this seed.
+        if (!creatorAudit) await tx.auditLog.create({ data: { companyId, actorUserId: admin.id, action: 'SUPPLIER_QUOTATION_CREATED', entityType: 'SupplierQuotation', entityId: quotation.id, newValues: { reference: quotation.reference, unitPrice: quotation.unitPrice.toString(), currencyCode: quotation.currencyCode, unit: quotation.unit }, occurredAt: new Date() } });
+      }
       if (!await tx.supplierQuantityCommitment.findFirst({ where: { quotationId: quotation.id, reference: `SYN-COMMIT-${i + 1}` } })) await tx.supplierQuantityCommitment.create({ data: { quotationId: quotation.id, reference: `SYN-COMMIT-${i + 1}`, confirmedQuantity: 500, remainingQuantity: 500, confirmedAt: new Date(), readyAt: new Date(), expiresAt: new Date('2027-12-31'), supplierBatchRef: `SYN-BATCH-${i + 1}` } });
     }
   }, { timeout: 120000 });
