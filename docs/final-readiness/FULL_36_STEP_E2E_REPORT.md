@@ -31,10 +31,10 @@ This is a step-by-step evidence map, not a claim that the entire 36-step flow pa
 | 21 | Verify notifications | Notifications | Internal record/read state | Notification behavior has database/API tests; browser delivery was not separately evidenced | PARTIAL; no external delivery |
 | 22 | Confirm delivery | Receipt | Receipt classifications and state | Partial/final receipt, replay, and excess rejection passed in browser QA | PASS, prior browser QA |
 | 23 | Reconcile source and destination stock | Inventory | Movements and balances conserved | QA receipt and transfer assertions passed; no new fresh DB check | PASS, prior QA |
-| 24 | Report damaged material | Damage/Waste | Correct classification and quarantine | Backend HTTP/DB tests exist; no browser damage workflow evidence | NOT RUN in browser |
-| 25 | Generate recovery recommendation | Damage/Waste | Recommendation from assessment | Backend unit/E2E coverage exists; no browser workflow evidence | NOT RUN in browser |
-| 26 | Make authorized recovery decision | Damage/Waste/Approvals | Scoped approval and execution | Backend coverage exists; full browser path not executed | NOT RUN in browser |
-| 27 | Verify waste outcome | Sustainability | Waste/recovery totals consistent | Backend/database coverage exists; no full browser scenario | NOT RUN in browser |
+| 24 | Report damaged material | Damage/Waste | Correct classification and quarantine | Connected browser QA submitted a synthetic damage report with evidence and rejected an excessive quantity | PASS in isolated browser QA |
+| 25 | Generate recovery recommendation | Damage/Waste | Recommendation from assessment | Browser QA completed an independent inspection and recovery assessment | PASS in isolated browser QA |
+| 26 | Make authorized recovery decision | Damage/Waste/Approvals | Scoped approval and execution | A separate authorized approver completed maker/checker recovery approval; recovery was then verified and completed | PASS in isolated browser QA |
+| 27 | Verify waste outcome | Sustainability | Waste/recovery totals consistent | Browser QA completed the waste proposal and completion path, followed by stock reconciliation | PASS in isolated browser QA |
 | 28 | Procure remaining shortage from supplier | Procurement | Eligible comparison and purchase workflow | Purchase request/receipt and supplier API/DB paths passed in QA | PASS, prior QA paths |
 | 29 | Upload/retrieve private procurement document | Documents | Authorized download; foreign/unauthorized denial | Current browser run uploaded a synthetic PDF through the BOQ UI, listed metadata without bytes/storage key, verified exact download bytes, rejected invalid content, checked audit history, and denied foreign-project and no-read-role access | PASS for this document path |
 | 30 | Verify analytics and sustainability | Analytics | Persisted scoped calculations | Browser analytics and database checks passed | PASS, prior QA |
@@ -43,7 +43,7 @@ This is a step-by-step evidence map, not a claim that the entire 36-step flow pa
 | 33 | Inspect complete material passport timeline | Traceability | Authorized linked source history | Traceability API and QR lookup passed; full end-to-end timeline not recorded | PARTIAL |
 | 34 | Verify audit history | Audit | Critical transitions are audited | Failure rollback and audit behavior covered by DB/API tests | PASS for tested backend paths |
 | 35 | Verify project and role isolation | Security | Foreign scope denied throughout | Browser cross-company and role-denial checks passed | PASS, prior browser QA |
-| 36 | Confirm Flutter reflects same backend state | Mobile | Live login and synchronized data | Analyze and 9 widget/API tests pass; no current APK build, ADB-ready device, backend session, or synchronization run | BLOCKED |
+| 36 | Confirm Flutter reflects same backend state | Mobile | Live login and synchronized data | Flutter 3.47.1 analysis, 9 widget/API tests, and Android debug APK build passed; the emulator remained ADB-offline, so no install or backend synchronization was run | BLOCKED for device runtime |
 
 ## Result
 
