@@ -22,6 +22,14 @@ The Web manifest was unchanged. The final standard `npm audit --audit-level=mode
 
 No live external AI, push provider, GPS device, camera scanner, physical Android device, or production penetration test was exercised.
 
+## Current execution update — 2027-01-01
+
+Public-registry audits were rerun with empty temporary npm user/global configuration and no auth token variables. Web reported 0 vulnerabilities. Backend reported 3 moderate affected dependency nodes, 0 high, and 0 critical; the affected graph includes `minimatch`, `@nestjs/cli`, and `@isaacs/nonrecursive-glob-match`, and npm reports fixes available. No lockfile was changed during this audit. Treat these as documented moderate dependency findings, not a zero-vulnerability result.
+
+Graduation seed scripts now share an explicit target guard: default behavior retains the original local demo allowlist, while acceptance mode requires a non-production URL for the exact fresh acceptance database, expected application role, loopback port, uniquely named running PostgreSQL 17 container, and its unique volume. The seed role was read-only verified as non-superuser with neither `CREATEDB` nor `CREATEROLE`. No real demo/admin credentials were printed or placed in the repository.
+
+Private-document browser evidence is now present: synthetic upload, metadata listing, exact download-byte comparison, invalid-file rejection, audit event, cross-project denial, and denial for a separate role without document permission all passed. This does not cover damage/recovery/waste in the browser. The PostgreSQL browser fixtures left synthetic records in the isolated QA database; no cleanup/reset was run. No demo, shared, or production database was targeted by the acceptance seed.
+
 ## Phase 2 recheck
 
 - `npm audit --audit-level=moderate` completed with zero vulnerabilities.
@@ -34,7 +42,15 @@ A fresh isolated PostgreSQL 17 QA environment was created for this run: containe
 
 All 14 PostgreSQL Vitest groups passed (77 tests, 0 failures, 0 skips); the connected browser QA group also passed. A test-only wait for the Projects heading fixed the user-switch navigation race. Local OSRM integration passed (1 file, 9 tests) using the preserved local routing dataset. Flutter analyze passed; Flutter widget tests passed (9/9); the Android debug APK built and was exercised on a newly created isolated API 37 emulator. UI acceptance covered login, session restoration, scoped project visibility, inventory, materials, driver empty state, QR lookup, offline lookup error, and logout. The scan input enablement was fixed with a widget regression test.
 
-The end-to-end 36-step scenario is still PARTIAL. Connected browser acceptance does not cover private-document upload/download/cross-project isolation/invalid-file handling or the complete damage → recovery approval → waste lifecycle. The Flutter driver screen had no assigned shipment, so mobile dispatch/receipt was not exercised; the separate browser logistics workflow passed. Physical GPS, external AI, push delivery, and paid routing providers remain unverified integrations. Forecasting correctly remains `INSUFFICIENT_DATA` without valid historical evidence. GitHub Actions have not yet run on this local revision, so no remote CI result is claimed.
+Current evidence update (2027-01-01): the connected PostgreSQL browser run passes synthetic BOQ PDF upload/list/download with byte integrity, invalid-file rejection, upload audit, cross-project denial, and no-read-role denial. Browser damage → recovery → waste remains NOT RUN. `apps/mobile` is present; Flutter 3.47.1 enforced-lockfile resolution and analysis passed, as did 9 tests. APK build is blocked because the isolated SDK lacks `windows-x64/vm_isolate_snapshot.bin`; ADB cannot initialize its `.android` directory, so mobile runtime/driver synchronization is NOT RUN. PostgreSQL QA passed 14 groups/77 tests plus browser; OSRM passed 9/9. Remote CI is green only on PR head `49c0743af6996faff9e31e571d85938f23d8e6db`; local uncommitted changes have no CI run. The complete 36-step scenario remains partial and PR #26 stays Draft. Physical GPS, external AI/push, paid routing and supplier integrations are unverified; forecasting remains `INSUFFICIENT_DATA` without valid history.
 
 Current Phase 4 audit attempt:
 pm.cmd --cache <temporary-cache> audit --audit-level=low --registry=https://registry.npmjs.org failed because this execution session could not reach the npm audit endpoint. The earlier zero-vulnerability result is historical and is not a current audit result.
+
+
+## Latest sandbox recheck - 2027-01-01
+
+The current backend and Web npm audit --json --registry=https://registry.npmjs.org requests both failed before receiving audit data because this session could not reach the public registry endpoint. No current vulnerability conclusion can be made from those attempts. The previous audit report remains historical. A regex-based scan of all 20 changed/untracked candidates found zero high-risk credential/token patterns; no environment or generated artifact path was among the candidates. No credentials were printed.
+## Final execution recheck — 2027-01-01
+
+Backend and Web `npm audit --audit-level=moderate` against `https://registry.npmjs.org` each reported 0 vulnerabilities. The acceptance and QA application roles are non-superusers with neither `CREATEDB` nor `CREATEROLE`. The seed-target suite passed 11/11; operational procurement and inventory grants remain project-scoped. Demo passwords and DB URLs were not added to tracked files. This is a dependency audit and scoped-access recheck, not a claim of a complete production security certification.
