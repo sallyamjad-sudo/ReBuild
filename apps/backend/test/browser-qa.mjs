@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { crc32, deflateSync } from 'node:zlib';
+import { mkdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -86,6 +87,28 @@ const appUrl = `http://127.0.0.1:${appPort}`;
 const webUrl = `http://127.0.0.1:${webPort}`;
 const artifacts = resolve(backend, '../../.qa-artifacts/browser');
 const children = [];
+function syntheticPng() {
+  function chunk(type, content) {
+    const bytes = Buffer.alloc(content.length + 12);
+    bytes.writeUInt32BE(content.length);
+    bytes.write(type, 4, 'ascii');
+    content.copy(bytes, 8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('tEXt', Buffer.from('Comment\\0Synthetic browser QA evidence')),
+    chunk('IDAT', deflateSync(Buffer.from([0, 90, 120, 130]))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 const routing = createServer((req, res) => {
   if (!req.url.startsWith('/route/v1/synthetic-truck/'))
     return res.writeHead(404).end();
@@ -178,6 +201,16 @@ try {
     ['boq.write', 'boq', 'write'],
     ['boq.approve', 'boq', 'approve'],
     ['procurement.read', 'procurement', 'read'],
+    ['documents.read', 'documents', 'read'],
+    ['documents.write', 'documents', 'write'],
+    ['damage.read', 'damage', 'read'],
+    ['damage.report', 'damage', 'report'],
+    ['damage.assess', 'damage', 'assess'],
+    ['damage.evidence', 'damage', 'evidence'],
+    ['damage.propose', 'damage', 'propose'],
+    ['damage.recovery.verify', 'damage', 'recovery.verify'],
+    ['damage.recovery.complete', 'damage', 'recovery.complete'],
+    ['damage.waste.complete', 'damage', 'waste.complete'],
     ...[
       'material_requests.read',
       'material_requests.create',
@@ -278,6 +311,34 @@ try {
       quarantinedQuantity: '0',
     },
   });
+  const damageBatch = await db.materialBatch.create({
+    data: {
+      materialId: material.id,
+      ownerCompanyId: company.id,
+      batchCode: `${prefix}-DAMAGE-BATCH`,
+    },
+  });
+  const damageStock = await db.inventoryStock.create({
+    data: {
+      batchId: damageBatch.id,
+      locationId: inventoryLocation.id,
+      usableQuantity: '20',
+      damagedQuantity: '0',
+      quarantinedQuantity: '0',
+    },
+  });
+  await db.stockMovement.create({
+    data: {
+      batchId: damageBatch.id,
+      destinationLocationId: inventoryLocation.id,
+      movementType: 'RECEIPT',
+      condition: 'usable',
+      quantity: '20',
+      performedById: user.id,
+      referenceId: damageStock.id,
+      reason: 'Synthetic browser QA opening balance',
+    },
+  });
   await db.materialDemand.create({
     data: {
       companyId: company.id,
@@ -316,6 +377,9 @@ try {
     ['projects.read', 'projects', 'read'],
     ['approval.request.read', 'approval', 'read'],
     ['approval.request.decide', 'approval', 'decide'],
+    ['approval.damage_disposal.approve', 'approval', 'damage_disposal.approve'],
+    ['damage.read', 'damage', 'read'],
+    ['damage.recovery.approve', 'damage', 'recovery.approve'],
     ['procurement.read', 'procurement', 'read'],
     ['procurement.approve', 'procurement', 'approve'],
   ]) {
@@ -335,6 +399,71 @@ try {
       scopeType: 'COMPANY',
       assignedAt: new Date(),
       assignedById: user.id,
+    },
+  });
+  const technicianEmail = `${prefix.toLowerCase()}-technician@example.invalid`;
+  const technicianPassword = randomUUID() + randomUUID();
+  const technician = await db.user.create({
+    data: {
+      email: technicianEmail,
+      passwordHash: await hash(technicianPassword),
+      firstName: 'Browser',
+      lastName: 'Technician',
+      status: 'ACTIVE',
+    },
+  });
+  const technicianMember = await db.companyMember.create({
+    data: { companyId: company.id, userId: technician.id, status: 'ACTIVE' },
+  });
+  const technicianRole = await db.role.create({
+    data: {
+      companyId: company.id,
+      name: `${prefix} technician`,
+      code: `${prefix}-technician`,
+    },
+  });
+  for (const [code, resource, action] of [
+    ['damage.read', 'damage', 'read'],
+    ['damage.assess', 'damage', 'assess'],
+    ['damage.evidence', 'damage', 'evidence'],
+    ['damage.recovery.verify', 'damage', 'recovery.verify'],
+  ]) {
+    const permission = await db.permission.upsert({
+      where: { code },
+      update: {},
+      create: { code, resource, action },
+    });
+    await db.rolePermission.create({
+      data: { roleId: technicianRole.id, permissionId: permission.id },
+    });
+  }
+  await db.roleAssignment.create({
+    data: {
+      companyMemberId: technicianMember.id,
+      roleId: technicianRole.id,
+      scopeType: 'COMPANY',
+      assignedAt: new Date(),
+      assignedById: user.id,
+    },
+  });
+  const disposalApproval = await db.permission.findUniqueOrThrow({
+    where: { code: 'approval.damage_disposal.approve' },
+  });
+  await db.approvalWorkflow.create({
+    data: {
+      companyId: company.id,
+      name: `${prefix} synthetic disposal authorization`,
+      operationType: 'DAMAGE_DISPOSAL',
+      isActive: true,
+      approvalSteps: {
+        create: {
+          stepOrder: 1,
+          name: 'Independent synthetic disposal review',
+          minimumApprovals: 1,
+          isRequired: true,
+          requiredPermissionId: disposalApproval.id,
+        },
+      },
     },
   });
 
@@ -379,6 +508,7 @@ try {
   });
   context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },
+    acceptDownloads: true,
   });
   await context.tracing.start({
     screenshots: true,
@@ -531,6 +661,535 @@ try {
     approvedBoq.bOQItems[0]?.demand?.requiredQuantity.toFixed(3),
     '5.500',
   );
+
+  const documentPdf = Buffer.from(
+    '%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n',
+  );
+  const documentPath =
+    '/projects/' + project.id + '/documents/boqs/' + approvedBoq.id;
+  await page.getByRole('button', { name: 'Attach document', exact: true }).first().click();
+  const documentForm = page.locator('form').last();
+  await documentForm.locator('select[name="target"]').selectOption('boqs');
+  await documentForm.locator('select[name="targetId"]').selectOption(approvedBoq.id);
+  await documentForm.locator('input[name="file"]').setInputFiles({
+    name: 'synthetic-boq.pdf',
+    mimeType: 'application/pdf',
+    buffer: documentPdf,
+  });
+  const documentUploadResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api' + documentPath,
+  );
+  page.once('dialog', (dialog) => dialog.accept());
+  await documentForm
+    .getByRole('button', { name: 'Attach document', exact: true })
+    .click();
+  const documentUpload = await documentUploadResponse;
+  assert.equal(documentUpload.status(), 201);
+  const documentMetadata = await documentUpload.json();
+  assert.equal(documentMetadata.originalFileName, 'synthetic-boq.pdf');
+  assert.equal('storageKey' in documentMetadata, false);
+  assert.equal('content' in documentMetadata, false);
+  const storedDocument = await db.documentRecord.findUniqueOrThrow({
+    where: { id: documentMetadata.id },
+  });
+  assert.equal(storedDocument.boqId, approvedBoq.id);
+  assert.deepEqual(Buffer.from(storedDocument.content), documentPdf);
+  assert.equal(
+    await db.auditLog.count({
+      where: {
+        action: 'document.upload',
+        entityType: 'DocumentRecord',
+        entityId: documentMetadata.id,
+      },
+    }),
+    1,
+  );
+
+  await page.getByRole('button', { name: 'Attach document', exact: true }).first().click();
+  const invalidDocumentForm = page.locator('form').last();
+  await invalidDocumentForm.locator('select[name="target"]').selectOption('boqs');
+  await invalidDocumentForm.locator('select[name="targetId"]').selectOption(approvedBoq.id);
+  await invalidDocumentForm.locator('input[name="file"]').setInputFiles({
+    name: 'synthetic-invalid.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('not a PDF'),
+  });
+  const invalidDocumentResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api' + documentPath,
+  );
+  page.once('dialog', (dialog) => dialog.accept());
+  await invalidDocumentForm
+    .getByRole('button', { name: 'Attach document', exact: true })
+    .click();
+  const invalidDocument = await invalidDocumentResponse;
+  assert.equal(invalidDocument.status(), 400);
+  assert.equal(
+    badResponses.pop(),
+    '400 ' + new URL(invalidDocument.url()).pathname,
+  );
+  await page
+    .getByRole('alert')
+    .filter({ hasText: 'Provide a PDF' })
+    .waitFor();
+  assert.equal(
+    await db.documentRecord.count({ where: { boqId: approvedBoq.id } }),
+    1,
+  );
+
+  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  const listDocumentsForm = page.locator('form').last();
+  await listDocumentsForm.locator('select[name="target"]').selectOption('boqs');
+  await listDocumentsForm.locator('select[name="targetId"]').selectOption(approvedBoq.id);
+  await listDocumentsForm.getByRole('button', { name: 'Load Documents', exact: true }).click();
+  await page.getByRole('heading', { name: 'Result' }).waitFor();
+  assert.match(await page.locator('body').innerText(), /synthetic-boq\.pdf/);
+
+  await page.getByRole('button', { name: 'Download', exact: true }).first().click();
+  const downloadForm = page.locator('form').last();
+  await downloadForm.locator('select[name="target"]').selectOption('boqs');
+  await downloadForm.locator('select[name="targetId"]').selectOption(approvedBoq.id);
+  await page.waitForFunction(
+    (id) =>
+      [...document.querySelectorAll('select[name="documentId"] option')].some(
+        (option) => option.value === id,
+      ),
+    documentMetadata.id,
+  );
+  await downloadForm.locator('select[name="documentId"]').selectOption(documentMetadata.id);
+  const downloadedFile = page.waitForEvent('download');
+  await downloadForm
+    .getByRole('button', { name: 'Load Download', exact: true })
+    .click();
+  const download = await downloadedFile;
+  assert.deepEqual(await readFile(await download.path()), documentPdf);
+  assert.equal(
+    download.suggestedFilename(),
+    'document-' + documentMetadata.id + '.pdf',
+  );
+  await page.getByText('Download started').waitFor();
+
+  const crossProjectDocument = await authenticatedRequest(
+    '/projects/' + foreignProject.id + '/documents/boqs/' + approvedBoq.id,
+  );
+  assert([403, 404].includes(crossProjectDocument.status()));
+  const approverPage = await context.newPage();
+  await approverPage.goto(webUrl);
+  await approverPage.getByLabel('Email').fill(approverEmail);
+  await approverPage.getByLabel('Password').fill(approverPassword);
+  await approverPage.getByRole('button', { name: 'Sign in' }).click();
+  await approverPage.getByRole('button', { name: 'Sign out' }).waitFor();
+  const approverToken = await approverPage.evaluate(
+    () => JSON.parse(sessionStorage.getItem('rebuild.projectSession')).accessToken,
+  );
+  const unauthorizedDocument = await context.request.get(
+    webUrl + '/api' + documentPath,
+    { headers: { Authorization: 'Bearer ' + approverToken } },
+  );
+  assert.equal(unauthorizedDocument.status(), 403);
+
+  await page.goto(webUrl + '/damage-waste');
+  await page.getByRole('heading', { name: 'Damage & Waste' }).waitFor();
+  const damageExcessiveResponse = await authenticatedRequest('/damage-waste/reports', {
+    method: 'POST',
+    data: {
+      stockId: damageStock.id,
+      quantity: '21',
+      source: 'USABLE',
+      reason: 'STORAGE_DAMAGE',
+      description: 'Synthetic over-quantity rejection check',
+      requestKey: randomUUID(),
+    },
+  });
+  assert.equal(damageExcessiveResponse.status(), 409);
+  await page.getByRole('button', { name: 'Report damage' }).click();
+  await page.getByLabel('Project and location').selectOption(inventoryLocation.id);
+  await page.getByLabel('Material and batch').selectOption(damageStock.id);
+  await page.getByLabel(/Affected quantity/).fill('5');
+  await page.getByLabel('Damage reason').selectOption('STORAGE_DAMAGE');
+  await page
+    .getByLabel('Description')
+    .last()
+    .fill('Synthetic browser acceptance: five kilograms with storage damage');
+  await page.locator('.dw-create input[type="file"]').setInputFiles({
+    name: 'synthetic-initial-damage.png',
+    mimeType: 'image/png',
+    buffer: syntheticPng(),
+  });
+  await page.locator('.dw-create input[type="checkbox"][required]').check();
+  const damageReportResponsePromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/damage-waste/reports',
+  );
+  await page
+    .getByRole('button', { name: 'Review and submit report' })
+    .click();
+  const damageReportResponse = await damageReportResponsePromise;
+  assert.equal(damageReportResponse.status(), 201);
+  const damageReport = await damageReportResponse.json();
+  await page.waitForURL(new RegExp('/damage-waste/' + damageReport.id + '$'));
+  assert.equal(damageReport.reportedQuantity, '5');
+  assert.deepEqual(
+    [
+      (await db.inventoryStock.findUniqueOrThrow({ where: { id: damageStock.id } })).usableQuantity.toString(),
+      (await db.inventoryStock.findUniqueOrThrow({ where: { id: damageStock.id } })).quarantinedQuantity.toString(),
+    ],
+    ['15', '5'],
+  );
+
+  const damageTechnicianPage = await context.newPage();
+  await damageTechnicianPage.goto(webUrl);
+  await damageTechnicianPage.getByLabel('Email').fill(technicianEmail);
+  await damageTechnicianPage.getByLabel('Password').fill(technicianPassword);
+  await damageTechnicianPage.getByRole('button', { name: 'Sign in' }).click();
+  await damageTechnicianPage.getByRole('button', { name: 'Sign out' }).waitFor();
+  await damageTechnicianPage.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await damageTechnicianPage
+    .getByRole('heading', { name: material.name })
+    .waitFor();
+  const damageInspectionResponsePromise = damageTechnicianPage.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'START_INSPECTION',
+  );
+  await damageTechnicianPage
+    .getByRole('button', { name: 'Start inspection' })
+    .click();
+  assert.equal((await damageInspectionResponsePromise).status(), 201);
+  await damageTechnicianPage
+    .getByText('Add a technical assessment', { exact: true })
+    .click();
+  const damageAssessmentForm = damageTechnicianPage
+    .locator('form.dw-form')
+    .filter({ has: damageTechnicianPage.getByRole('button', { name: 'Record assessment' }) });
+  await damageAssessmentForm.getByLabel(/Assessed quantity/).fill('5');
+  await damageAssessmentForm
+    .getByLabel('Technical findings')
+    .fill('Synthetic visual inspection confirms repairable stock and a two kilogram waste portion.');
+  await damageAssessmentForm
+    .getByLabel('Recommendations and verification instructions')
+    .fill('Repair three kilograms; document and dispose of the remaining two.');
+  await damageAssessmentForm.locator('input[name="operations"][value="REPAIR"]').check();
+  await damageAssessmentForm.locator('input[name="operations"][value="DISPOSAL"]').check();
+  await damageAssessmentForm.locator('input[name="reuseCleared"]').check();
+  const damageAssessmentResponsePromise = damageTechnicianPage.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'ASSESS',
+  );
+  await damageAssessmentForm
+    .getByRole('button', { name: 'Record assessment' })
+    .click();
+  const damageAssessmentResponse = await damageAssessmentResponsePromise;
+  assert.equal(damageAssessmentResponse.status(), 201);
+  const damageAssessedCase = await damageAssessmentResponse.json();
+  const damageAssessment = damageAssessedCase.assessments.find(
+    (entry) => entry.condition === 'RECOVERABLE',
+  );
+  assert.equal(damageAssessment.available, '5');
+  assert(damageAssessment.eligibleOptions.includes('REPAIR'));
+  assert(damageAssessment.eligibleOptions.includes('DISPOSAL'));
+
+  await page.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await page.getByText('Propose an outcome', { exact: true }).click();
+  const damageRecoveryDrawer = page
+    .locator('details.dw-form-drawer')
+    .filter({ hasText: 'Propose an outcome' });
+  const damageRecoveryForm = damageRecoveryDrawer.locator('form.dw-form');
+  await damageRecoveryForm.getByLabel('Outcome').selectOption('REPAIR');
+  await damageRecoveryForm.getByLabel(/Quantity/).fill('3');
+  await damageRecoveryForm.getByLabel('Currency code').fill('ILS');
+  await damageRecoveryForm.getByLabel('Estimated cost').fill('2.25');
+  await damageRecoveryForm.getByLabel('Recovery notes').fill('Synthetic repair sample');
+  const damageRecoveryProposalPromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'PROPOSE_RECOVERY',
+  );
+  await damageRecoveryForm
+    .getByRole('button', { name: 'Propose recovery' })
+    .click();
+  const damageRecoveryProposalResponse = await damageRecoveryProposalPromise;
+  assert.equal(damageRecoveryProposalResponse.status(), 201);
+  const damageRecoveryProposal = await damageRecoveryProposalResponse.json();
+  const damageRecoveryId = damageRecoveryProposal.assessments
+    .find((entry) => entry.id === damageAssessment.id)
+    .materialRecoverys.at(-1).id;
+  const damageMakerApprovalAttempt = await authenticatedRequest(
+    '/damage-waste/reports/' + damageReport.id + '/actions',
+    {
+      method: 'POST',
+      data: {
+        action: 'APPROVE_RECOVERY',
+        operationId: damageRecoveryId,
+        requestKey: randomUUID(),
+      },
+    },
+  );
+  assert.equal(damageMakerApprovalAttempt.status(), 403);
+
+  await approverPage.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await approverPage
+    .getByRole('heading', { name: material.name })
+    .waitFor();
+  const damageRecoveryApprovalPromise = approverPage.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'APPROVE_RECOVERY',
+  );
+  await approverPage
+    .getByRole('button', { name: 'Approve recovery', exact: true })
+    .click();
+  assert.equal((await damageRecoveryApprovalPromise).status(), 201);
+
+  await page.goto(webUrl + '/damage-waste/' + damageReport.id);
+  const damageStartRecoveryPromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'START_RECOVERY',
+  );
+  await page.getByRole('button', { name: 'Start recovery', exact: true }).click();
+  assert.equal((await damageStartRecoveryPromise).status(), 201);
+  async function uploadDamageEvidence(targetPage, stage, description) {
+    const form = targetPage
+      .locator('form.dw-evidence-form')
+      .filter({ hasText: stage })
+      .first();
+    await form.locator('input[type="file"]').setInputFiles({
+      name: 'synthetic-' + stage.toLowerCase().replaceAll(' ', '-') + '.png',
+      mimeType: 'image/png',
+      buffer: syntheticPng(),
+    });
+    await form.getByLabel('Description').fill(description);
+    const responsePromise = targetPage.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname ===
+          '/api/damage-waste/reports/' + damageReport.id + '/evidence',
+    );
+    await form.getByRole('button', { name: 'Upload photos' }).click();
+    const response = await responsePromise;
+    assert.equal(response.status(), 201);
+    await form.getByRole('status').filter({ hasText: 'Evidence uploaded' }).waitFor();
+  }
+  await uploadDamageEvidence(
+    page,
+    'Before recovery evidence',
+    'Synthetic before-repair QA evidence',
+  );
+
+  await damageTechnicianPage.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await uploadDamageEvidence(
+    damageTechnicianPage,
+    'Verification evidence',
+    'Synthetic independent technician verification',
+  );
+  await damageTechnicianPage
+    .getByRole('button', { name: 'Record verification' })
+    .click();
+  const verificationDialog = damageTechnicianPage.getByRole('dialog');
+  await verificationDialog
+    .getByLabel(/Successfully recovered/)
+    .fill('3');
+  await verificationDialog
+    .getByLabel('Verification findings')
+    .fill('Three kilograms passed the synthetic repair verification.');
+  const damageVerificationPromise = damageTechnicianPage.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'VERIFY_RECOVERY',
+  );
+  await verificationDialog
+    .getByRole('button', { name: 'Confirm', exact: true })
+    .click();
+  assert.equal((await damageVerificationPromise).status(), 201);
+
+  await page.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await uploadDamageEvidence(
+    page,
+    'After recovery evidence',
+    'Synthetic post-repair QA evidence',
+  );
+  await page
+    .getByRole('button', { name: 'Complete recovery', exact: true })
+    .click();
+  const recoveryCompletionDialog = page.getByRole('dialog');
+  await recoveryCompletionDialog.getByLabel('Actual cost (ILS)').fill('2.25');
+  await recoveryCompletionDialog
+    .getByLabel('Completion details')
+    .fill('Completed synthetic repair; three kilograms verified.');
+  const damageCompletionRequestPromise = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname.endsWith('/actions') &&
+      request.postDataJSON()?.action === 'COMPLETE_RECOVERY',
+  );
+  const damageRecoveryCompletionPromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'COMPLETE_RECOVERY',
+  );
+  await recoveryCompletionDialog
+    .getByRole('button', { name: 'Confirm', exact: true })
+    .click();
+  const damageCompletionRequest = await damageCompletionRequestPromise;
+  const damageCompletionBody = damageCompletionRequest.postDataJSON();
+  assert.equal((await damageRecoveryCompletionPromise).status(), 201);
+  const damageRecoveryMovementCount = await db.stockMovement.count({
+    where: { referenceId: damageRecoveryId },
+  });
+  assert(damageRecoveryMovementCount > 0);
+  const damageRecoveryRetry = await authenticatedRequest(
+    '/damage-waste/reports/' + damageReport.id + '/actions',
+    { method: 'POST', data: damageCompletionBody },
+  );
+  assert.equal(damageRecoveryRetry.status(), 201);
+  assert.equal(
+    await db.stockMovement.count({
+      where: { referenceId: damageRecoveryId },
+    }),
+    damageRecoveryMovementCount,
+  );
+
+  await page.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await page.getByText('Propose an outcome', { exact: true }).click();
+  const damageWasteDrawer = page
+    .locator('details.dw-form-drawer')
+    .filter({ hasText: 'Propose an outcome' });
+  const damageWasteForm = damageWasteDrawer.locator('form.dw-form');
+  await damageWasteForm.getByLabel('Outcome').selectOption('DISPOSAL');
+  await damageWasteForm.getByLabel(/Quantity/).fill('2');
+  await damageWasteForm.getByLabel('Currency code').fill('ILS');
+  await damageWasteForm.getByLabel('Estimated cost').fill('1.00');
+  await damageWasteForm.getByLabel('Reason').fill('Synthetic unusable remainder');
+  await damageWasteForm
+    .getByLabel('Handling details')
+    .fill('Synthetic controlled removal scenario');
+  const damageWasteProposalPromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'PROPOSE_WASTE',
+  );
+  await damageWasteForm
+    .getByRole('button', { name: 'Propose waste handling' })
+    .click();
+  const damageWasteProposalResponse = await damageWasteProposalPromise;
+  assert.equal(damageWasteProposalResponse.status(), 201);
+  const damageWasteProposal = await damageWasteProposalResponse.json();
+  const damageWasteOperation = damageWasteProposal.assessments
+    .find((entry) => entry.id === damageAssessment.id)
+    .wasteRecords.at(-1);
+  assert.equal(damageWasteOperation.status, 'PENDING_APPROVAL');
+  const stockBeforeDisposal = await db.inventoryStock.findUniqueOrThrow({
+    where: { id: damageStock.id },
+  });
+  await approverPage.goto(
+    webUrl + '/approvals/requests/' + damageWasteOperation.approvalRequest.id,
+  );
+  await approverPage
+    .getByRole('heading', { name: 'Damage disposal', exact: true })
+    .waitFor();
+  const damageWasteApprovalPromise = approverPage.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/decisions'),
+  );
+  await approverPage.getByRole('button', { name: 'Approve', exact: true }).click();
+  assert.equal((await damageWasteApprovalPromise).status(), 201);
+  const damageStockAfterApproval = await db.inventoryStock.findUniqueOrThrow({
+    where: { id: damageStock.id },
+  });
+  assert.equal(damageStockAfterApproval.usableQuantity.toString(), stockBeforeDisposal.usableQuantity.toString());
+  assert.equal(damageStockAfterApproval.quarantinedQuantity.toString(), stockBeforeDisposal.quarantinedQuantity.toString());
+
+  await page.goto(webUrl + '/damage-waste/' + damageReport.id);
+  await uploadDamageEvidence(
+    page,
+    'Waste completion evidence',
+    'Synthetic disposal completion evidence',
+  );
+  await page
+    .getByRole('button', { name: 'Confirm physical removal', exact: true })
+    .click();
+  const damageWasteCompletionDialog = page.getByRole('dialog');
+  await damageWasteCompletionDialog.getByLabel('Actual cost (ILS)').fill('1.00');
+  await damageWasteCompletionDialog
+    .getByLabel('Completion details')
+    .fill('Two kilograms physically removed in the synthetic QA scenario.');
+  const damageWasteCompletionPromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/actions') &&
+      response.request().postDataJSON()?.action === 'COMPLETE_WASTE',
+  );
+  await damageWasteCompletionDialog
+    .getByRole('button', { name: 'Confirm', exact: true })
+    .click();
+  assert.equal((await damageWasteCompletionPromise).status(), 201);
+  const finalDamageStock = await db.inventoryStock.findUniqueOrThrow({
+    where: { id: damageStock.id },
+  });
+  assert.equal(finalDamageStock.usableQuantity.toString(), '18');
+  assert.equal(finalDamageStock.quarantinedQuantity.toString(), '0');
+  assert.equal(finalDamageStock.damagedQuantity.toString(), '0');
+  assert.equal(
+    await db.stockMovement.count({
+      where: { referenceId: damageWasteOperation.id, movementType: 'DISPOSAL' },
+    }),
+    1,
+  );
+  const damageFinalResponse = await authenticatedRequest(
+    '/damage-waste/reports/' + damageReport.id,
+  );
+  assert.equal(damageFinalResponse.status(), 200);
+  const damageFinalBody = await damageFinalResponse.json();
+  assert.equal(damageFinalBody.status, 'RESOLVED');
+  assert.equal(damageFinalBody.remaining, '0');
+  assert.equal(damageFinalBody.evidence.length >= 5, true);
+  const damageForeignProjectResponse = await authenticatedRequest(
+    '/damage-waste?projectId=' + encodeURIComponent(foreignProject.id),
+  );
+  if ([403, 404].includes(damageForeignProjectResponse.status())) {
+    assert(true);
+  } else {
+    assert.equal(damageForeignProjectResponse.status(), 200);
+    const damageForeignProjectBody = await damageForeignProjectResponse.json();
+    assert(Array.isArray(damageForeignProjectBody.items));
+    assert(
+      damageForeignProjectBody.items.every(
+        (entry) => entry.projectId !== foreignProject.id,
+      ),
+    );
+  }
+  await approverPage.close();
+  await damageTechnicianPage.close();
+
+  await page.goto(webUrl + '/procurement');
+  await page.getByRole('heading', { name: 'BOQ & procurement' }).waitFor();
+  await page.getByLabel(/^Project/).selectOption(project.id);
+  await page
+    .getByRole('navigation', { name: 'Operations' })
+    .getByRole('button', { name: 'Revision & demands', exact: true })
+    .click();
+  await page.getByLabel('Boq Id').selectOption(approvedBoq.id);
+  await page
+    .locator('form')
+    .last()
+    .getByRole('button', { name: 'Load Revision & demands', exact: true })
+    .click();
+  await page.getByRole('heading', { name: 'Result' }).waitFor();
   await page.getByRole('button', { name: 'New request', exact: true }).click();
   await page.getByLabel('Client Reference').fill(`${prefix}-PR`);
   await page
@@ -1541,7 +2200,7 @@ try {
   await context.tracing.stop({ path: join(artifacts, 'browser-trace.zip') });
   traceStopped = true;
   console.log(
-    'Browser QA passed: purchase order, partial and final classified receipts, replay and excess rejection, transfer matching, optimization, What-If, approval, driver dispatch, simulated GPS arrival, partial and final transfer receipts, notifications, QR lookup, invalid and valid login, project/site, analytics, predictive analytics, UI-created and approved BOQ demand, UI-created and separately approved purchase request, persisted surplus/shortage assessment, cross-company denial, separate approver role, role-based assessment denial, logout, and desktop/tablet/mobile overflow checks.',
+    'Browser QA passed: purchase order, partial and final classified receipts, replay and excess rejection, transfer matching, optimization, What-If, approval, driver dispatch, simulated GPS arrival, partial and final transfer receipts, notifications, QR lookup, private PDF upload/list/download integrity, invalid-file rejection, document audit and project/role isolation, damage report, independent inspection, maker/checker recovery approval, verified recovery, waste proposal and completion, stock reconciliation, invalid and valid login, project/site, analytics, predictive analytics, UI-created and approved BOQ demand, UI-created and separately approved purchase request, persisted surplus/shortage assessment, cross-company denial, separate approver role, role-based assessment denial, logout, and desktop/tablet/mobile overflow checks.',
   );
 } finally {
   if (context && traceStarted && !traceStopped) {

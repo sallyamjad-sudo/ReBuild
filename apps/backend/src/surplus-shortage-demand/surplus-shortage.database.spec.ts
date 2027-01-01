@@ -155,7 +155,7 @@ integration('runs persisted optimization and what-if scenarios without operation
       }
       const allocation = await tx.projectAllocation.create({ data: { inventoryStockId: stock.id, projectId: project.id, quantity: '1.000' } });
       const newRequestItem = async (suffix: string, quantity: string, matchStock: boolean) => {
-        const request = await requests.create({ companyId: company.id, projectId: project.id, siteId: destinationSite.id, priority: 'NORMAL', requiredByDate: at(10).toISOString().slice(0, 10), notes: suffix, items: [{ materialId: material.id, requestedQuantity: quantity, unit: 'kg' }] }, user.id);
+        const request = await requests.create({ companyId: company.id, projectId: project.id, siteId: destinationSite.id, priority: 'NORMAL', requiredByDate: at(48).toISOString().slice(0, 10), notes: suffix, items: [{ materialId: material.id, requestedQuantity: quantity, unit: 'kg' }] }, user.id);
         const submitted = await requests.submit(request.id, user.id);
         const item = submitted.materialRequestItems[0]!;
         if (matchStock) await matching.runMatching(item.id, user.id, 'STANDARD');
