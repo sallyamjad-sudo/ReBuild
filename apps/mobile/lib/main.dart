@@ -339,6 +339,56 @@ List<Map<String, dynamic>> _rows(dynamic value) {
       .toList();
 }
 
+String _newRequestKey() {
+  final random = Random.secure();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+
+class DeviceLocationFix {
+  const DeviceLocationFix({
+    required this.latitude,
+    required this.longitude,
+    required this.accuracyMeters,
+    required this.observedAt,
+  });
+
+  final double latitude;
+  final double longitude;
+  final double accuracyMeters;
+  final DateTime observedAt;
+}
+
+class AndroidDeviceLocation {
+  static const _channel = MethodChannel('com.rebuild.mobile/location');
+
+  static Future<DeviceLocationFix> currentPosition() async {
+    final result = await _channel.invokeMapMethod<String, dynamic>(
+      'currentPosition',
+    );
+    if (result == null ||
+        result['latitude'] is! num ||
+        result['longitude'] is! num ||
+        result['accuracyMeters'] is! num ||
+        result['observedAt'] is! num) {
+      throw const ApiException('Android did not return a valid GPS fix.');
+    }
+    return DeviceLocationFix(
+      latitude: (result['latitude'] as num).toDouble(),
+      longitude: (result['longitude'] as num).toDouble(),
+      accuracyMeters: (result['accuracyMeters'] as num).toDouble(),
+      observedAt: DateTime.fromMillisecondsSinceEpoch(
+        (result['observedAt'] as num).toInt(),
+      ),
+    );
+  }
+}
+
 class RebuildApp extends StatefulWidget {
   const RebuildApp({super.key, required this.api});
   final RebuildApi api;
@@ -515,7 +565,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
     _items = [
       if (session.has('projects.read'))
         const _NavItem('Projects', Icons.apartment, 'projects'),
-      if (session.has('sites.read'))
+      if (session.has('projects.sites.read'))
         const _NavItem('Sites', Icons.location_on_outlined, 'sites'),
       if (session.has('inventory_stock.read'))
         const _NavItem('Inventory', Icons.inventory_2_outlined, 'inventory'),
@@ -523,6 +573,8 @@ class _WorkspacePageState extends State<WorkspacePage> {
         const _NavItem('Materials', Icons.category_outlined, 'materials'),
       if (session.has('transfer.drive'))
         const _NavItem('Driver', Icons.local_shipping_outlined, 'driver'),
+      if (session.has('stock_movement.create'))
+        const _NavItem('Receipts', Icons.move_to_inbox_outlined, 'receipts'),
       if (session.has('approval.request.read') ||
           session.has('analytics.read') ||
           session.has('projects.read'))
@@ -614,6 +666,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
       rowSubtitle: (row) => '${row['code'] ?? ''} · ${row['baseUnit'] ?? ''}',
     ),
     'driver' => _DriverPage(api: widget.api),
+    'receipts' => _InboundReceiptsPage(api: widget.api),
     'notifications' => _NotificationsPage(api: widget.api),
     'scan' => _ScanPage(api: widget.api),
     _ => const Center(
@@ -724,6 +777,51 @@ class _DriverPage extends StatefulWidget {
 
 class _DriverPageState extends State<_DriverPage> {
   bool _reload = false;
+  bool _busy = false;
+
+  Future<void> _startTrip(String transferId) async {
+    setState(() => _busy = true);
+    try {
+      await widget.api.post(
+        '/transfer-logistics/driver/shipments/$transferId/start',
+        {},
+      );
+      if (mounted) setState(() => _reload = !_reload);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _shareGps(String transferId) async {
+    setState(() => _busy = true);
+    try {
+      final fix = await AndroidDeviceLocation.currentPosition();
+      await widget.api.post(
+        '/transfer-logistics/transfers/$transferId/position',
+        {
+          'source': 'LIVE',
+          'latitude': fix.latitude,
+          'longitude': fix.longitude,
+          'accuracyMeters': fix.accuracyMeters,
+          'observedAt': fix.observedAt.toUtc().toIso8601String(),
+        },
+      );
+      if (mounted) setState(() => _reload = !_reload);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<dynamic>(
     key: ValueKey(_reload),
@@ -754,28 +852,195 @@ class _DriverPageState extends State<_DriverPage> {
                   '${row['reference'] ?? row['transferNumber'] ?? row['id']}',
                 ),
                 subtitle: Text(
-                  '${row['status'] ?? ''} · ${row['source']?['name'] ?? ''} → ${row['destination']?['name'] ?? ''}',
+                  '${row['status'] ?? ''} · ${row['source']?['name'] ?? ''} → ${row['destination']?['name'] ?? ''}\n'
+                  '${row['material'] ?? ''} ${row['quantity'] ?? ''} ${row['unit'] ?? ''}',
                 ),
                 isThreeLine: true,
-                trailing: row['status'] == 'READY_TO_DISPATCH'
-                    ? FilledButton(
-                        onPressed: () async {
-                          try {
-                            await widget.api.post(
-                              '/transfer-logistics/driver/shipments/${row['id']}/start',
-                              {},
-                            );
-                            if (mounted) setState(() => _reload = !_reload);
-                          } on Object catch (error) {
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(
-                              context,
-                            ).showSnackBar(SnackBar(content: Text('$error')));
-                          }
-                        },
-                        child: const Text('Start trip'),
-                      )
-                    : null,
+                trailing: switch (row['status']) {
+                  'READY_TO_DISPATCH' => FilledButton(
+                    onPressed: _busy ? null : () => _startTrip('${row['id']}'),
+                    child: const Text('Start trip'),
+                  ),
+                  'IN_TRANSIT' => FilledButton.tonal(
+                    onPressed: _busy ? null : () => _shareGps('${row['id']}'),
+                    child: const Text('Send GPS location'),
+                  ),
+                  'ARRIVED' => const Chip(label: Text('Awaiting receipt')),
+                  'COMPLETED' => const Chip(label: Text('Delivered')),
+                  _ => null,
+                },
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+class _InboundReceiptsPage extends StatefulWidget {
+  const _InboundReceiptsPage({required this.api});
+  final RebuildApi api;
+
+  @override
+  State<_InboundReceiptsPage> createState() => _InboundReceiptsPageState();
+}
+
+class _InboundReceiptsPageState extends State<_InboundReceiptsPage> {
+  bool _reload = false;
+
+  Future<List<Map<String, dynamic>>> _pendingReceipts() async {
+    final items = _rows(
+      await widget.api.get('/transfer-logistics?page=1&pageSize=100'),
+    );
+    final workspaces = await Future.wait(
+      items.map(
+        (item) => widget.api.get(
+          '/transfer-logistics/request-items/${Uri.encodeComponent('${item['id']}')}',
+        ),
+      ),
+    );
+    final candidates = <String, Map<String, dynamic>>{};
+    for (final workspace in workspaces) {
+      if (workspace is! Map) continue;
+      for (final transfer in _rows(workspace['transfers'])) {
+        if (transfer['id'] is String) {
+          candidates[transfer['id'] as String] = transfer;
+        }
+      }
+    }
+    final details = await Future.wait(
+      candidates.keys.map(
+        (id) => widget.api.get('/transfer-logistics/transfers/$id'),
+      ),
+    );
+    return details
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .where(
+          (row) =>
+              row['canReceive'] == true &&
+              (row['status'] == 'ARRIVED' ||
+                  row['status'] == 'PARTIALLY_RECEIVED'),
+        )
+        .toList();
+  }
+
+  Future<void> _receive(Map<String, dynamic> shipment) async {
+    final usable = TextEditingController(
+      text: '${shipment['inTransitQuantity'] ?? shipment['quantity'] ?? ''}',
+    );
+    final damaged = TextEditingController(text: '0');
+    final notes = TextEditingController(text: 'Synthetic demo receipt');
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm shipment receipt'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('${shipment['material'] ?? ''} ${shipment['unit'] ?? ''}'),
+              TextField(
+                controller: usable,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(labelText: 'Usable quantity'),
+              ),
+              TextField(
+                controller: damaged,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Damaged quantity',
+                ),
+              ),
+              TextField(
+                controller: notes,
+                decoration: const InputDecoration(labelText: 'Receipt notes'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Confirm receipt'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      await widget.api.post(
+        '/transfer-logistics/transfers/${shipment['id']}/receipts',
+        {
+          'requestKey': _newRequestKey(),
+          'usableQuantity': usable.text.trim(),
+          'damagedQuantity': damaged.text.trim(),
+          'notes': notes.text.trim(),
+        },
+      );
+      if (mounted) {
+        setState(() => _reload = !_reload);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Receipt recorded successfully.')),
+        );
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      usable.dispose();
+      damaged.dispose();
+      notes.dispose();
+    }
+  }
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => FutureBuilder<List<Map<String, dynamic>>>(
+    key: ValueKey(_reload),
+    future: _pendingReceipts(),
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (snapshot.hasError) {
+        return _ErrorView(
+          error: snapshot.error!,
+          onRetry: () => setState(() => _reload = !_reload),
+        );
+      }
+      final shipments = snapshot.data ?? const [];
+      if (shipments.isEmpty) {
+        return const Center(
+          child: Text('No incoming shipments are awaiting receipt.'),
+        );
+      }
+      return ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          for (final shipment in shipments)
+            Card(
+              child: ListTile(
+                title: Text(
+                  '${shipment['material'] ?? ''} · ${shipment['quantity'] ?? ''} ${shipment['unit'] ?? ''}',
+                ),
+                subtitle: Text(
+                  '${shipment['status'] ?? ''} · ${shipment['destination']?['name'] ?? ''}\n${shipment['id']}',
+                ),
+                isThreeLine: true,
+                trailing: FilledButton(
+                  onPressed: () => _receive(shipment),
+                  child: const Text('Receive'),
+                ),
               ),
             ),
         ],
@@ -901,6 +1166,7 @@ class _ScanPageState extends State<_ScanPage> {
       const SizedBox(height: 16),
       TextField(
         controller: _payload,
+        onChanged: (_) => setState(() {}),
         decoration: const InputDecoration(
           labelText: 'Traceability identifier',
           border: OutlineInputBorder(),

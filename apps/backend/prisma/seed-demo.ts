@@ -5,15 +5,15 @@ import { resolve } from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import {
-  assertDemoDatabaseTarget,
   seedDemoAdministrators,
   type DemoAdminCredentials,
 } from './seed-demo-accounts.js';
+import { assertGraduationSeedTarget } from './graduation-seed-target.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL is required');
 
-assertDemoDatabaseTarget(databaseUrl, process.env.NODE_ENV);
+assertGraduationSeedTarget(databaseUrl, process.env.NODE_ENV);
 
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
 const accountFile = resolve(process.cwd(), '.env.demo-users.json');
@@ -56,12 +56,19 @@ async function main() {
     Array<{ database: string; role: string; is_superuser: boolean }>
   >`SELECT current_database() AS database, current_user AS role,
     (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_superuser`;
+  const acceptance = process.env.REBUILD_GRADUATION_ACCEPTANCE === '1';
   if (
-    identity[0]?.database !== 'rebuild_demo' ||
-    identity[0]?.role !== 'rebuild' ||
+    (acceptance &&
+      (identity[0]?.database !== 'rebuild_graduation_acceptance' ||
+        identity[0]?.role !== 'rebuild_graduation_app')) ||
+    (!acceptance &&
+      (identity[0]?.database !== 'rebuild_demo' ||
+        identity[0]?.role !== 'rebuild')) ||
     identity[0]?.is_superuser
   ) {
-    throw new Error('Demo seed refused: PostgreSQL database role identity mismatch');
+    throw new Error(
+      'Demo seed refused: PostgreSQL database role identity mismatch',
+    );
   }
 
   const existing = await prisma.user.findMany({
