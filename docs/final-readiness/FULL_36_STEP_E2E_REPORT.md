@@ -182,3 +182,91 @@ Counts are exact persisted table counts from a read-only query. The 20 requests 
 ### Current acceptance decision
 
 The operational waste/recovery and forecast/anomaly fixtures now have persisted, service-driven API evidence, and the guarded seed reruns were idempotent. The connected 36-step scenario is still **NOT PASSED**: these new operations were not executed as one browser-connected scenario, the full driver delivery/receiving and cross-client synchronization remain unverified on a current Android target, and the dedicated PostgreSQL QA/browser suite was not rerun against this final local diff. Historical PostgreSQL QA results (14 groups, 77 tests plus the separate browser group) do not cover this local diff. GitHub connectivity is currently unavailable, so PR #26 state, current CI, merge, and release cannot be verified or completed.
+
+## Fresh isolated connected acceptance run — 2027-01-02
+
+This addendum records a new isolated database and a connected Web/API transfer scenario. It does **not** claim that the 36-step scenario passed.
+
+### Target identity and seed results
+
+Before database writes, Docker inspection and a PostgreSQL connection confirmed container `rebuild-graduation-acceptance-3b225ebe73f8` (ID `7ce8eb770f21ab22f8499af214fe0e31c633f9dab420b1fdd85d06e049abf268`), image PostgreSQL 17, loopback `127.0.0.1:55436`, database `rebuild_graduation_acceptance`, app role `rebuild_graduation_app` (`rolsuper=false`), and PostgreSQL 17.12. A dedicated named volume was used. Sixteen migrations were deployed. No QA, shared, or production database was targeted.
+
+| Persisted type | Count | Persisted type | Count |
+| --- | ---: | --- | ---: |
+| Company | 1 | User | 8 |
+| CompanyMember | 8 | Role | 9 |
+| RoleAssignment | 15 | Project | 3 |
+| Site | 5 | Warehouse | 3 |
+| Material | 15 | Supplier | 5 |
+| BOQ | 3 | MaterialRequest | 19 |
+| MaterialDemand | 10 | InventoryStock | 15 |
+| SupplierMaterialOffer | 15 | SupplierQuantityCommitment | 5 |
+| Transfer | 2 | TransferReceipt | 1 |
+| StockMovement | 2 | Approved SupplierQuotation | 1 |
+
+The two transfer rows are one correctly completed synthetic transfer and one earlier route attempt canceled before dispatch. The canceled transfer has no stock movement. Seed reruns preserved foundation counts. The forecasting fixture's second run inserted 0 weekly request rows, reused 8, reused the one anomaly pulse fixture, and created no stock movement. The administrator credential file's SHA-256 was unchanged by seeding.
+
+Checked ownership joins found no cross-tenant project/site/warehouse/supplier/BOQ/demand/role-assignment/offer relationships. The 15 inventory rows were nonnegative and had no quarantine/damage at seed time. For `STEEL-REBAR-16`, a 120 kg transfer generated one 120 kg outbound and one 120 kg inbound movement: stock moved from 800 kg at source to 680 kg source plus 120 kg destination, conserving 800 kg total. This does not represent a MaterialDemand fulfillment: the newly created request item had no linked MaterialDemand, so no fulfilled quantity was asserted.
+
+### Connected browser/API evidence
+
+- Microsoft Edge headless signed in through the actual Web app as the synthetic Project Manager. Its dashboard loaded Tower and Commercial Building and omitted Renovation, outside that user's grants. Browser page errors: 0.
+- Authorized Procurement Officer API reads returned its Renovation-scoped BOQ and one eligible supplier comparison candidate. A synthetic quotation was approved through the supported approval API by the separate Approval Manager; comparison was then performed by Procurement Officer. The earlier expected 403 for the Approval Manager's supplier-comparison read preserved role separation.
+- The application created a synthetic 120 kg Tower-to-Commercial transfer request, reservation and transfer. A route whose destination did not match OSRM snapping was canceled before dispatch; a corrected, reverified destination was used for the final workflow. Inventory Manager planned it, a separate Approval Manager approved it, and the maker's approval attempt was denied. No company-wide procurement grant was added.
+- `demo.driver` started the final transfer through the driver API. Two current numeric GPS positions sent through the real driver API moved it to `ARRIVED` with `arrivalSource=GPS` and provider `OSRM`; route estimate was 2.4465 km / 259.1 seconds. These were API-simulated coordinates, not Android GPS.
+- The real Web app signed in as Inventory Manager and confirmed receipt: 120 kg usable, 0 damaged, 0 quarantined. Replaying the same receipt request key returned the original receipt (HTTP 201) and did not duplicate the receipt or stock movements. Final state was `COMPLETED`, with one receipt and two transfer-leg movements. Inventory was conserved.
+- Sustainability API returned `INSUFFICIENT_DATA` for recovery and waste. Avoided procurement, surplus diversion, transport emissions, and carbon savings returned `NOT_MEASURABLE`. No environmental or savings value was invented.
+- Forecast API returned `ESTIMATED` for the seeded weekly Tower demand history using `MEDIAN_OF_COMPLETE_UTC_WEEK_BUCKETS` v1. The anomaly API returned one anomaly record. This is synthetic historical input, not model accuracy or real-world consumption.
+
+### 36-step acceptance matrix for this run
+
+`PASS` means this step was exercised against the new shared database/browser scenario; `PARTIAL` means only the named portion was exercised. Evidence from prior standalone suites is deliberately not counted as fresh connected acceptance.
+
+| # | Fresh-run result | Evidence / gap |
+| ---: | --- | --- |
+| 1 | PASS | Real Web Project Manager login and dashboard load. |
+| 2 | PASS | The PM saw exactly its two scoped projects; Renovation was hidden. |
+| 3 | PARTIAL | Five sites were seeded; a full site-creation path was not run. |
+| 4 | PASS | Authorized Materials API returned the 15 seeded materials. |
+| 5 | PASS | Inventory API returned 15 rows; stock remained nonnegative and transfer quantity was conserved. |
+| 6 | PARTIAL | BOQs were listed; no BOQ-to-demand creation path was executed in this run. |
+| 7 | NOT RUN | No fresh shortage-assessment result was captured. |
+| 8 | NOT RUN | No fresh surplus-assessment result was captured. |
+| 9 | PARTIAL | The final transfer used the same material, but the material-matching endpoint was not captured in this run. |
+| 10 | NOT RUN | No alternative-material decision was run. |
+| 11 | PARTIAL | Supplier comparison returned one eligible candidate; transfer-versus-purchase optimization was not run. |
+| 12 | NOT RUN | What-If simulation was not run. |
+| 13 | NOT RUN | No fresh inventory non-mutation assertion for What-If was run. |
+| 14 | PARTIAL | Inventory selected the transfer path; no purchase-versus-transfer selection was run. |
+| 15 | PASS | Transfer approval request was created through the application. |
+| 16 | PASS | Separate approver approved; transfer maker's attempt was denied. |
+| 17 | PASS | 120 kg reservation was created for the final transfer. |
+| 18 | PASS | Approved, dispatched, arrived and received transfer completed through supported services and Web UI. |
+| 19 | BLOCKED | Passport/code read was not verified in this final pass; see current access blocker below. |
+| 20 | PARTIAL | API-simulated GPS reached GPS-sourced arrival; physical/device GPS was not used. |
+| 21 | NOT RUN | Notification delivery/read state was not tested. |
+| 22 | PASS | Authorized Web receiver recorded the 120 kg receipt and same-key retry did not duplicate it. |
+| 23 | PASS | 800 kg source material total was conserved; two 120 kg movement legs, no negative stock. |
+| 24 | NOT RUN | No damage report was created in this fresh run. |
+| 25 | NOT RUN | No recovery assessment was created in this fresh run. |
+| 26 | NOT RUN | No recovery decision was executed in this fresh run. |
+| 27 | NOT RUN | No waste workflow was executed in this fresh run. |
+| 28 | NOT RUN | The supplier was compared, but no new purchase order/receipt was created. |
+| 29 | NOT RUN | Private procurement document workflow was not run in this fresh scenario. |
+| 30 | PARTIAL | Sustainability endpoint returned correct insufficient/not-measurable statuses; no supported numeric sustainability quantity was computed. |
+| 31 | PASS | Forecast endpoint returned `ESTIMATED` using synthetic complete-week history; no accuracy claim. |
+| 32 | PARTIAL | Anomaly endpoint returned one record; classification details were not separately inspected. |
+| 33 | BLOCKED | Full passport timeline not verified. |
+| 34 | PARTIAL | Approval operations used application services; a complete audit-history review was not captured. |
+| 35 | PASS | Project-scoped visibility and role separation were enforced; unauthorized transfer workspace read and maker approval were denied. |
+| 36 | BLOCKED | Flutter integration result was 1 pass / 1 failure; Android driver workflow and cross-client post-receipt synchronization are not accepted. |
+
+### Current access and mobile blockers
+
+After the connected run, Docker CLI access from this execution was denied on `npipe:////./pipe/docker_engine`. The fresh-database API process on port 3002 returned HTTP 500 for both health and login. Port 3003 was connected to the distinct older isolated database on port 55435 and was not used to claim evidence about the fresh database. Read-only passport verification and any additional writes were stopped. Do not reuse port 55435 evidence as if it came from port 55436.
+
+Flutter 3.47.1 analysis passed and all 9 widget/API-client tests passed. The Android integration run returned one passing test and one failing driver workflow test. The collected final output named the failing case but did not retain its assertion/error details, so the root cause is unresolved. A current APK artifact exists at `apps/mobile/build/app/outputs/flutter-apk/app-debug.apk` (SHA-256 `4687A74A32CD6C3CC5CFC83DACB1D57C11A09FE75A0BA38ADAF1F5227679E245`), but the latest rebuild attempt failed on Gradle's immutable transform-cache consistency check. It is not a signed/release artifact.
+
+The complete 36-step scenario is **NOT PASSED**. Manual unblock: restore this execution's approved access to the Docker Engine pipe, reverify this exact disposable database, and provide a fresh authorized `READY_TO_DISPATCH` shipment plus an ADB-ready emulator/device with a permitted ADB config directory. Then rerun the driver workflow with retained expanded test output. Remote GitHub, PR #26, exact-head CI, required review status, merge, signed release artifact, tag, and GitHub release were not verified from this execution because GitHub access is unavailable.
+
+Update after integration-test review (2027-01-02): the driver test now resolves the displayed shipment reference from the authorized driver API and requires a fresh `READY_TO_DISPATCH` transfer, a real `IN_TRANSIT` transition, two fresh GPS updates reaching `ARRIVED`, and an actual receiver confirmation. It cannot count a previously completed transfer as a successful dispatch demo. The previous 1-pass/1-fail device run's detailed exception was not retained; this change is a stricter test setup/assertion, not evidence that the failure was fixed. Flutter analysis and the 9 local tests passed again after this edit. The strengthened integration test has not been rerun because the fresh API on port 3002 is returning HTTP 500 and no new ready shipment can be prepared safely until the target connection is restored.

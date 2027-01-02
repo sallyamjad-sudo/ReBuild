@@ -122,3 +122,13 @@ The preceding paragraph describes the earlier state and is superseded for the da
 - Sustainability results include evidence for 5 kg recovery and 10 kg waste. Avoided procurement, surplus diversion, transport emissions, and carbon savings remain `NOT_MEASURABLE`; no savings or emissions values are invented.
 
 These are API-verified synthetic fixtures, not one completed end-to-end browser demonstration. The browser login/project-list check passed for a synthetic project manager, but the full 36-step browser sequence and mobile driver delivery/receipt acceptance remain incomplete. Exact database counts and record IDs are in [FULL_36_STEP_E2E_REPORT.md](final-readiness/FULL_36_STEP_E2E_REPORT.md).
+
+### Fresh isolated acceptance run — 2027-01-02
+
+The separate disposable PostgreSQL target `rebuild_graduation_acceptance` used container `rebuild-graduation-acceptance-3b225ebe73f8` and loopback port `55436`; its app role is non-superuser and its 16 migrations were applied after identity verification. The repeatable seed produced 3 projects, 5 sites, 3 warehouses, 15 materials, 5 suppliers, 3 BOQs, 19 material requests, 10 material demands, 15 inventory rows, 15 supplier offers and 5 commitments. The repeated seed preserved those counts.
+
+The connected demonstration exercised scoped PM login, one eligible supplier comparison and approval, then an approved synthetic 120 kg transfer with reservation, driver API dispatch, simulated GPS arrival, and authorized Web receiving. The final receipt was 120 kg usable; replaying its request key did not duplicate the receipt. Source/destination stock remained 680 kg + 120 kg from 800 kg before transfer. This request has no linked MaterialDemand. Do not present it as demand fulfillment. The alternate route that was canceled before dispatch has no inventory movement.
+
+The fresh run's forecasting result was `ESTIMATED` from synthetic weekly demand, while unsupported sustainability fields remained `NOT_MEASURABLE` and recovery/waste reported `INSUFFICIENT_DATA`. Do not claim prediction accuracy, savings, emissions reductions, physical GPS, or a physical delivery.
+
+The 36-step run is not accepted. Passport verification was blocked during final recheck because Docker access was denied and the fresh API returned HTTP 500. A distinct older API/database was available on port 3003/55435 and was not substituted. Mobile integration returned 1 pass and 1 failure; the failed driver case's assertion detail was not retained. Do not replay the completed 120 kg transfer. The current debug APK artifact is local and unsigned; its SHA-256 is documented in the E2E report.

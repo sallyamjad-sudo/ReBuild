@@ -65,3 +65,11 @@ Set-Location 'C:\Users\A\Desktop\ReBuild\.final-graduation-readiness\apps\mobile
 | Driver operations | `GET /transfer-logistics/driver/shipments`, `POST /transfer-logistics/driver/shipments/:id/start` |
 | Notifications | `GET /notifications` |
 | Manual QR/barcode lookup | `POST /traceability/scans` |
+
+## Acceptance recheck — 2027-01-02
+
+On the current local tree, Flutter 3.47.1 analysis reported no issues and the unit/widget/API-client suite passed 9/9. The Android integration suite completed with one passing inventory/project test and one failing driver-delivery test. The command session retained the failed case name (`driver dispatches with live GPS and an authorized receiver records delivery`) but not the assertion/exception details, so this is not mobile acceptance evidence. The driver test must be rerun with a fresh authorized `READY_TO_DISPATCH` shipment and retained expanded output after Docker/API and ADB access are restored. Do not pass a previously completed transfer as if it were a fresh dispatch scenario.
+
+A local debug APK artifact exists at `build/app/outputs/flutter-apk/app-debug.apk` with SHA-256 `4687A74A32CD6C3CC5CFC83DACB1D57C11A09FE75A0BA38ADAF1F5227679E245`. A rebuild during the current recheck failed before packaging because Gradle reported an inconsistent immutable transform workspace (`transformed` missing while the results record remained). No cache or SDK directory was deleted. This APK is a debug artifact, not a signed release package.
+
+Update after integration-test review (2027-01-02): the driver test now resolves the displayed shipment reference from the authorized driver API and requires a fresh `READY_TO_DISPATCH` transfer, a real `IN_TRANSIT` transition, two fresh GPS updates reaching `ARRIVED`, and an actual receiver confirmation. It cannot count a previously completed transfer as a successful dispatch demo. The previous 1-pass/1-fail device run's detailed exception was not retained; this change is a stricter test setup/assertion, not evidence that the failure was fixed. Flutter analysis and the 9 local tests passed again after this edit. The strengthened integration test has not been rerun because the fresh API on port 3002 is returning HTTP 500 and no new ready shipment can be prepared safely until the target connection is restored.

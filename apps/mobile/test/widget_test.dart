@@ -67,11 +67,15 @@ void main() {
         )
         ..responses['GET /auth/workspaces'] = const ApiResponse(
           200,
-          '{"workspaces":["projects","inventory"],"grants":[{"code":"projects.read","companyId":"c","projectId":"p"},{"code":"sites.read","companyId":"c","projectId":"p"}]}',
+          '{"workspaces":["projects","inventory"],"grants":[{"code":"projects.read","companyId":"c","projectId":"p"},{"code":"projects.sites.read","companyId":"c","projectId":"p"}]}',
         )
         ..responses['GET /projects'] = const ApiResponse(
           200,
           '{"items":[{"id":"p","name":"Tower Project","code":"DEMO-TOWER","status":"ACTIVE"}],"total":1}',
+        )
+        ..responses['GET /sites'] = const ApiResponse(
+          200,
+          '{"items":[{"id":"s","name":"Tower Site","projectId":"p"}],"total":1}',
         );
       final api = RebuildApi(
         store: _MemoryStore(),
@@ -91,6 +95,12 @@ void main() {
       expect(find.text('Driver'), findsNothing);
       expect(find.text('Scan'), findsNothing);
       expect(find.byIcon(Icons.location_on_outlined), findsOneWidget);
+      await tester.tap(find.text('Tower Project').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sites').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Authorized project sites'), findsOneWidget);
+      expect(find.text('Tower Site'), findsOneWidget);
       await tester.tap(find.byTooltip('Account'));
       await tester.pumpAndSettle();
       expect(
@@ -142,50 +152,54 @@ void main() {
     );
   });
 
-  testWidgets('manual traceability lookup enables after entering an identifier', (
-    tester,
-  ) async {
-    final transport = _Transport()
-      ..responses['POST /auth/login'] = const ApiResponse(
-        200,
-        '{"accessToken":"scan-token","expiresIn":900,"user":{"id":"scanner","email":"scanner@example.invalid"}}',
-      )
-      ..responses['GET /auth/workspaces'] = const ApiResponse(
-        200,
-        '{"workspaces":["scan"],"grants":[{"code":"traceability.scan","companyId":"c","projectId":"p"}]}',
-      )
-      ..responses['POST /traceability/scans'] = const ApiResponse(
-        201,
-        '{"result":"MATCHED","message":"Synthetic stock found"}',
+  testWidgets(
+    'manual traceability lookup enables after entering an identifier',
+    (tester) async {
+      final transport = _Transport()
+        ..responses['POST /auth/login'] = const ApiResponse(
+          200,
+          '{"accessToken":"scan-token","expiresIn":900,"user":{"id":"scanner","email":"scanner@example.invalid"}}',
+        )
+        ..responses['GET /auth/workspaces'] = const ApiResponse(
+          200,
+          '{"workspaces":["scan"],"grants":[{"code":"traceability.scan","companyId":"c","projectId":"p"}]}',
+        )
+        ..responses['POST /traceability/scans'] = const ApiResponse(
+          201,
+          '{"result":"MATCHED","message":"Synthetic stock found"}',
+        );
+      final api = RebuildApi(
+        store: _MemoryStore(),
+        transport: transport,
+        baseUrl: 'http://10.0.2.2:3004',
       );
-    final api = RebuildApi(
-      store: _MemoryStore(),
-      transport: transport,
-      baseUrl: 'http://10.0.2.2:3004',
-    );
 
-    await tester.pumpWidget(RebuildApp(api: api));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byType(TextField).at(0),
-      'scanner@example.invalid',
-    );
-    await tester.enterText(find.byType(TextField).at(1), 'synthetic-password');
-    await tester.tap(find.text('Sign in'));
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(RebuildApp(api: api));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField).at(0),
+        'scanner@example.invalid',
+      );
+      await tester.enterText(
+        find.byType(TextField).at(1),
+        'synthetic-password',
+      );
+      await tester.tap(find.text('Sign in'));
+      await tester.pumpAndSettle();
 
-    final identifier = find.byType(TextField).first;
-    final lookup = find.widgetWithText(FilledButton, 'Look up');
-    expect(find.text('Manual QR / barcode lookup'), findsOneWidget);
-    expect(tester.widget<FilledButton>(lookup).onPressed, isNull);
+      final identifier = find.byType(TextField).first;
+      final lookup = find.widgetWithText(FilledButton, 'Look up');
+      expect(find.text('Manual QR / barcode lookup'), findsOneWidget);
+      expect(tester.widget<FilledButton>(lookup).onPressed, isNull);
 
-    await tester.enterText(identifier, 'RB10000000000000000000000000000000');
-    await tester.pump();
-    expect(tester.widget<FilledButton>(lookup).onPressed, isNotNull);
+      await tester.enterText(identifier, 'RB10000000000000000000000000000000');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(lookup).onPressed, isNotNull);
 
-    await tester.tap(lookup);
-    await tester.pumpAndSettle();
-    expect(transport.calls, contains('POST /traceability/scans'));
-    expect(find.textContaining('MATCHED'), findsOneWidget);
-  });
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(transport.calls, contains('POST /traceability/scans'));
+      expect(find.textContaining('MATCHED'), findsOneWidget);
+    },
+  );
 }

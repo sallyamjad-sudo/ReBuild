@@ -85,3 +85,15 @@ Run PostgreSQL QA only when this session can inspect the fixed disposable QA con
 Set-Location 'C:\Users\A\Desktop\ReBuild\.final-graduation-readiness\apps\backend'
 npm.cmd run test:postgres:qa
 ```
+
+## Separate fresh acceptance database — 2027-01-02
+
+This is a separate disposable acceptance target, not `rebuild_demo` and not any QA/shared database. Before writes, Docker inspection and PostgreSQL identity checks confirmed PostgreSQL 17.12 container `rebuild-graduation-acceptance-3b225ebe73f8` (ID `7ce8eb770f21ab22f8499af214fe0e31c633f9dab420b1fdd85d06e049abf268`), publication `127.0.0.1:55436`, database `rebuild_graduation_acceptance`, app role `rebuild_graduation_app` (`superuser=false`), and its dedicated volume. Sixteen migrations were applied.
+
+Persisted post-seed counts were: Company 1; Users 8; CompanyMembers 8; Roles 9; RoleAssignments 15; Projects 3; Sites 5; Warehouses 3; Materials 15; Suppliers 5; BOQs 3; MaterialRequests 19; MaterialDemands 10; InventoryStocks 15; SupplierMaterialOffers 15; SupplierQuantityCommitments 5. Forecast fixture repeat was idempotent: eight weekly request rows reused, one anomaly fixture reused, zero new stock movements. The operational flow added one approved quotation, a transfer canceled before dispatch with no movements, one completed transfer, one receipt, and two movement legs.
+
+The final transfer moved 120 kg of synthetic `STEEL-REBAR-16`: 120 kg outbound and 120 kg inbound, source 680 kg plus destination 120 kg, conserving the 800 kg pre-transfer total. Same-request-key receipt retry returned the existing receipt and did not add a second receipt/movement. The request had no linked MaterialDemand; demand fulfillment was not claimed. Role/project relationship checks found no cross-tenant links.
+
+The PM dashboard and Inventory Manager receipt were verified through the real Web UI. One synthetic supplier quotation was approved by a separate Approval Manager and compared by Procurement Officer. Driver start and two GPS positions were sent through the real API; GPS was simulated, not collected from Android. Sustainability returned `INSUFFICIENT_DATA` for recovery/waste and `NOT_MEASURABLE` for avoided procurement, surplus diversion, transport emissions, and carbon savings. Forecast was `ESTIMATED` on synthetic history; no accuracy, savings, or environmental impact was asserted.
+
+At the end of this run, Docker named-pipe access was denied and the fresh API on port 3002 returned HTTP 500. A separate API on port 3003 connected to the older database on port 55435; it was not used to validate this fresh target. Read-only passport checks and any further writes stopped. Do not treat the older database's traceability state as a result for this target. Complete identity, idempotency and acceptance evidence is in [FULL_36_STEP_E2E_REPORT.md](final-readiness/FULL_36_STEP_E2E_REPORT.md).
